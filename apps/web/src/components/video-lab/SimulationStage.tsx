@@ -8,7 +8,7 @@ type Props = {
   zones: Zone[];
   lines: Line[];
   overlays: SimulationOverlayFrame[];
-  /** Authoritative simulation clock (source seconds). When set, video seeks to it. */
+  /** Backend simulation clock (source seconds) — used to start in sync. */
   simTimeSec: number | null;
   playing: boolean;
   behindRealtime?: boolean;
@@ -18,7 +18,11 @@ type Props = {
   onDraftPoint?: (norm: [number, number]) => void;
 };
 
-/** Video + overlays synchronized to simulation source timestamps. */
+/**
+ * Smooth HTML5 playback. We snap once when simulation becomes ready, then let
+ * the video play freely. Overlays follow video.currentTime. Constant seeking /
+ * pause-to-sync is what caused the laggy feel.
+ */
 export function SimulationStage({
   videoUrl,
   zones,
@@ -34,25 +38,34 @@ export function SimulationStage({
 }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const lastSeek = useRef(0);
+  const startedRef = useRef(false);
+  const overlaysRef = useRef(overlays);
+  const zonesRef = useRef(zones);
+  const linesRef = useRef(lines);
+  const draftRef = useRef(draftPoints);
+  overlaysRef.current = overlays;
+  zonesRef.current = zones;
+  linesRef.current = lines;
+  draftRef.current = draftPoints;
 
-  const draw = useCallback(() => {
+  const drawFrame = useCallback(() => {
     const video = videoRef.current;
     const canvas = canvasRef.current;
     if (!video || !canvas) return;
     const w = video.clientWidth;
     const h = video.clientHeight;
     if (w < 2 || h < 2) return;
-    canvas.width = w;
-    canvas.height = h;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.clearRect(0, 0, w, h);
 
-    const t = simTimeSec ?? video.currentTime;
+    const t = video.currentTime;
 
-    // Zones
-    for (const z of zones.filter((x) => x.enabled)) {
+    for (const z of zonesRef.current.filter((x) => x.enabled)) {
       const pts = z.points || [];
       if (pts.length < 3) continue;
       ctx.beginPath();
@@ -70,8 +83,7 @@ export function SimulationStage({
       ctx.stroke();
     }
 
-    // Lines
-    for (const ln of lines.filter((x) => x.enabled)) {
+    for (const ln of linesRef.current.filter((x) => x.enabled)) {
       const pts = ln.points || [];
       if (pts.length < 2) continue;
       ctx.beginPath();
@@ -82,10 +94,10 @@ export function SimulationStage({
       ctx.stroke();
     }
 
-    // Draft drawing
-    if (draftPoints.length) {
+    const draft = draftRef.current;
+    if (draft.length) {
       ctx.beginPath();
-      draftPoints.forEach((p, i) => {
+      draft.forEach((p, i) => {
         const x = p[0] * w;
         const y = p[1] * h;
         if (i === 0) ctx.moveTo(x, y);
@@ -98,17 +110,16 @@ export function SimulationStage({
       ctx.stroke();
     }
 
-    // Nearest overlay by source time
     let best: SimulationOverlayFrame | null = null;
     let bestDt = Infinity;
-    for (const o of overlays) {
+    for (const o of overlaysRef.current) {
       const dt = Math.abs(Number(o.timestamp_sec) - t);
       if (dt < bestDt) {
         bestDt = dt;
         best = o;
       }
     }
-    if (best && bestDt < 0.6) {
+    if (best && bestDt < 0.85) {
       const vw = video.videoWidth || 1;
       const vh = video.videoHeight || 1;
       const sx = w / vw;
@@ -123,7 +134,6 @@ export function SimulationStage({
         ctx.strokeStyle = "#22c55e";
         ctx.lineWidth = 2;
         ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-        // bottom-center anchor
         const ax = (x1 + x2) / 2;
         const ay = y2;
         ctx.fillStyle = "#22c55e";
@@ -139,7 +149,6 @@ export function SimulationStage({
       }
     }
 
-    // Clock
     const m = Math.floor(t / 60);
     const s = (t % 60).toFixed(1);
     const clock = `${String(m).padStart(2, "0")}:${s.padStart(4, "0")}`;
@@ -148,32 +157,40 @@ export function SimulationStage({
     ctx.fillStyle = "#fff";
     ctx.font = "12px monospace";
     ctx.fillText(clock, 14, h - 13);
-  }, [zones, lines, overlays, simTimeSec, draftPoints]);
+  }, []);
 
-  // Sync video element to simulation clock (backend-paced)
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || simTimeSec == null) return;
-    const drift = Math.abs(video.currentTime - simTimeSec);
-    if (drift > 0.35 && Date.now() - lastSeek.current > 200) {
-      video.currentTime = Math.max(0, simTimeSec);
-      lastSeek.current = Date.now();
-    }
-    if (playing) {
-      void video.play().catch(() => undefined);
-    } else {
+    if (!video) return;
+
+    if (!playing) {
       video.pause();
+      startedRef.current = false;
+      return;
     }
-  }, [simTimeSec, playing]);
+
+    if (!startedRef.current) {
+      if (simTimeSec != null) {
+        try {
+          video.currentTime = Math.max(0, simTimeSec);
+        } catch {
+          /* ignore seek abort */
+        }
+      }
+      startedRef.current = true;
+    }
+    void video.play().catch(() => undefined);
+  }, [playing, simTimeSec]);
 
   useEffect(() => {
-    const id = window.setInterval(draw, 100);
-    return () => window.clearInterval(id);
-  }, [draw]);
-
-  useEffect(() => {
-    draw();
-  }, [draw, videoUrl]);
+    let raf = 0;
+    const tick = () => {
+      drawFrame();
+      raf = window.requestAnimationFrame(tick);
+    };
+    raf = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(raf);
+  }, [drawFrame, videoUrl]);
 
   return (
     <div className="relative overflow-hidden rounded-xl border border-border bg-black" dir="ltr">
@@ -185,9 +202,10 @@ export function SimulationStage({
             className="aspect-video w-full"
             playsInline
             muted
+            preload="auto"
             onTimeUpdate={() => {
               const v = videoRef.current;
-              if (v && onVideoTime && simTimeSec == null) onVideoTime(v.currentTime);
+              if (v && onVideoTime && !playing) onVideoTime(v.currentTime);
             }}
           />
           <canvas
@@ -216,7 +234,7 @@ export function SimulationStage({
       )}
       {behindRealtime ? (
         <div className="absolute left-2 top-2 rounded bg-amber-600/90 px-2 py-1 text-[11px] text-white">
-          העיבוד מאחר אחרי הווידאו — הסימולציה מואטת לסנכרון
+          העיבוד איטי מזמן־אמת
         </div>
       ) : null}
     </div>

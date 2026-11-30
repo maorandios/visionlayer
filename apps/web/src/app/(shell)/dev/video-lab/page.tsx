@@ -210,7 +210,7 @@ function VideoLabInner() {
         } catch {
           /* keep polling */
         }
-      }, 400);
+      }, 150);
     },
     [token, refreshEvents],
   );
@@ -371,11 +371,13 @@ function VideoLabInner() {
     return [...classes].map((c) => objectClassHe(c));
   }, [cameraRules]);
 
-  const simPlaying = session?.state === "running";
+  // Wait for first detections so the video does not run ahead during model warmup.
+  const simPlaying =
+    session?.state === "running" && (session.detections_count ?? 0) > 0;
   const simTime =
     scrubSec != null
       ? scrubSec
-      : session
+      : session && (session.detections_count ?? 0) > 0
         ? session.current_video_sec
         : null;
 

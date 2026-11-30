@@ -133,8 +133,10 @@ def resume_session(session_id: str) -> SimulationSession | None:
     sess = get_session(session_id)
     if not ctl or not sess or sess.state != SimState.paused:
         return sess
+    ctl["reanchor_pace"] = True
     ctl["pause_event"].set()
     sess.state = SimState.running
+    sess.behind_realtime = False
     return sess
 
 
@@ -278,17 +280,20 @@ async def _run_loop(
     )
 
     loop = asyncio.get_running_loop()
-    det_queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=64)
-    overlay_queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=64)
+    det_queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=512)
     pace_realtime = sess.mode == "realtime"
-    wall0 = time.perf_counter()
+    # Anchor wall clock on the *first detection*, not analyze() start — model
+    # warmup would otherwise mark every run as "behind realtime" and the UI
+    # would seek the playing video backwards (jumps).
+    pace: dict[str, Any] = {"wall0": None, "last_t": -1.0}
     infer_samples: deque[float] = deque(maxlen=30)
+    last_infer_mark = {"t": time.perf_counter(), "n": 0}
 
     def _on_detection(det: dict[str, Any]) -> None:
         # Called from worker thread — schedule onto asyncio loop.
         fut = asyncio.run_coroutine_threadsafe(det_queue.put(det), loop)
         try:
-            fut.result(timeout=5.0)
+            fut.result(timeout=2.0)
         except Exception:
             pass
 
@@ -299,32 +304,46 @@ async def _run_loop(
             time.sleep(0.05)
         if ctl["stop"]:
             raise InterruptedError("simulation_stopped")
-
-    # Custom analyze with pacing: wrap by sleeping in on_detection based on video ts
-    last_video_t = {"t": 0.0}
+        # Live infer FPS from frame progress (shown during the run, not only at EOF).
+        now = time.perf_counter()
+        dt = now - last_infer_mark["t"]
+        if dt >= 0.5:
+            dn = int(done) - int(last_infer_mark["n"])
+            if dn > 0 and dt > 0:
+                sess.infer_fps = dn / dt
+            last_infer_mark["t"] = now
+            last_infer_mark["n"] = int(done)
 
     def _on_detection_paced(det: dict[str, Any]) -> None:
         video_t = float(det.get("video_timestamp_sec") or 0.0)
         sess.current_video_sec = video_t
         if pace_realtime:
-            target = wall0 + video_t
-            now = time.perf_counter()
-            delay = target - now
-            if delay > 0.002:
-                # Pause-aware sleep
-                end = time.perf_counter() + delay
-                while time.perf_counter() < end:
-                    if ctl["stop"]:
-                        raise InterruptedError("simulation_stopped")
-                    while not ctl["pause_event"].is_set() and not ctl["stop"]:
-                        time.sleep(0.05)
-                        end += 0.05  # don't burn pause time as lag
-                    time.sleep(min(0.05, max(0.0, end - time.perf_counter())))
-            elif delay < -0.35:
-                sess.behind_realtime = True
-            else:
+            if ctl.pop("reanchor_pace", False) or pace["wall0"] is None:
+                pace["wall0"] = time.perf_counter() - video_t
                 sess.behind_realtime = False
-        last_video_t["t"] = video_t
+            # Pace once per source timestamp (frame), not per detection box.
+            if video_t > float(pace["last_t"]) + 1e-4:
+                target = float(pace["wall0"]) + video_t
+                now = time.perf_counter()
+                delay = target - now
+                if delay > 0.002:
+                    end = time.perf_counter() + delay
+                    while time.perf_counter() < end:
+                        if ctl["stop"]:
+                            raise InterruptedError("simulation_stopped")
+                        while not ctl["pause_event"].is_set() and not ctl["stop"]:
+                            time.sleep(0.05)
+                            end += 0.05  # don't burn pause time as lag
+                            # Keep realtime anchor honest across long pauses.
+                            pace["wall0"] = time.perf_counter() - video_t
+                            end = time.perf_counter() + 0.002
+                        time.sleep(min(0.05, max(0.0, end - time.perf_counter())))
+                    sess.behind_realtime = False
+                elif delay < -0.75:
+                    sess.behind_realtime = True
+                elif delay > -0.2:
+                    sess.behind_realtime = False
+                pace["last_t"] = video_t
         t_box = {
             "frame_index": det.get("frame_index"),
             "timestamp_sec": video_t,
