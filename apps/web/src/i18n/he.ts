@@ -396,6 +396,12 @@ export const he = {
   showSourceVideo: "הצג סרטון מקור",
   hideSourceVideo: "הסתר סרטון מקור",
   devDiagnostics: "אבחון פיתוח",
+  ruleInspectorTitle: "בודק חוקים (Rule Inspector)",
+  ruleInspectorHint:
+    "אבחון זמן־אמת לפי זמן מקור הווידאו — למה חוק הופעל או נדחה",
+  ruleInspectorEmpty: "אין החלטות חוקים להצגה",
+  ruleInspectorTriggered: "הופעל",
+  ruleInspectorRejected: "נדחה",
   filterPeople: "אנשים",
   filterCars: "מכוניות",
   filterMotorcycles: "אופנועים",

@@ -114,39 +114,85 @@ async def preview_frame(
     return FileResponse(asset.preview_frame_path, media_type="image/jpeg")
 
 
+# Progressive rule evaluation + WebSocket: events stream during evaluation,
+# not only after the entire batch (and not blocked on Event Media generation).
+_RULE_CHUNK_SIZE = 250
+
+
+async def _run_pipeline_chunked(
+    *,
+    pipeline: Any,
+    detections: list[dict[str, Any]],
+    analysis_run_id: str,
+    session: AsyncSession,
+    clear_trackers,
+) -> list[str]:
+    """Evaluate detections in chronological chunks; broadcast after each chunk.
+
+    Detection inference still completes before rules (existing architecture), but
+    alerts are delivered incrementally during rule evaluation — not held until
+    gallery / Event Media finish.
+    """
+    if not detections:
+        return []
+    clear_trackers(str(detections[0].get("camera_id")))
+    ordered = sorted(
+        detections,
+        key=lambda d: (float(d.get("timestamp") or 0.0), int(d.get("track_id") or 0)),
+    )
+    all_ids: list[str] = []
+    n = len(ordered)
+    for start in range(0, n, _RULE_CHUNK_SIZE):
+        chunk = ordered[start : start + _RULE_CHUNK_SIZE]
+        is_last = start + _RULE_CHUNK_SIZE >= n
+        ids = await pipeline.handle_batch(
+            chunk,
+            once_per_track=True,
+            metrics_scope="video_lab",
+            analysis_run_id=analysis_run_id,
+            finalize=is_last,
+            allow_stale_expiry=is_last,
+            # End-of-video flush is metrics-only — not a physical zone exit (Phase 1.6).
+            emit_exit_rules=False,
+        )
+        for event_id in ids:
+            row = await session.get(Event, event_id)
+            if row is not None:
+                await broadcast_event_created(event_to_payload(row))
+        all_ids.extend(ids)
+    return all_ids
+
+
 async def _publish_factory(request: Request, db: AsyncSession):
     async def publish_and_collect(detections: list[dict[str, Any]], analysis_run_id: str) -> list[str]:
         pipeline = getattr(request.app.state, "detection_pipeline", None)
         if pipeline is None:
-            # Fallback: legacy bus per-detection (slow)
             ids: list[str] = []
             for detection in detections:
                 request.app.state.last_batch_event_ids = []
                 await bus.publish(TOPIC_DETECTIONS, detection)
                 ids.extend(list(getattr(request.app.state, "last_batch_event_ids", []) or []))
-        else:
-            tracker = getattr(request.app.state, "zone_tracker", None)
-            line_tracker = getattr(request.app.state, "line_tracker", None)
-            if detections:
-                cam = str(detections[0].get("camera_id"))
-                if tracker is not None:
-                    tracker.clear_camera(cam)
-                if line_tracker is not None:
-                    line_tracker.clear_camera(cam)
-            ids = await pipeline.handle_batch(
-                detections,
-                once_per_track=True,
-                metrics_scope="video_lab",
-                analysis_run_id=analysis_run_id,
-                finalize=True,
-            )
-
-        if ids:
             for event_id in ids:
                 row = await db.get(Event, event_id)
                 if row is not None:
                     await broadcast_event_created(event_to_payload(row))
-        return ids
+            return ids
+
+        def clear_trackers(cam: str) -> None:
+            tracker = getattr(request.app.state, "zone_tracker", None)
+            line_tracker = getattr(request.app.state, "line_tracker", None)
+            if tracker is not None:
+                tracker.clear_camera(cam)
+            if line_tracker is not None:
+                line_tracker.clear_camera(cam)
+
+        return await _run_pipeline_chunked(
+            pipeline=pipeline,
+            detections=detections,
+            analysis_run_id=analysis_run_id,
+            session=db,
+            clear_trackers=clear_trackers,
+        )
 
     return publish_and_collect
 
@@ -162,6 +208,9 @@ def _clear_tracker_factory(request: Request):
         counters = getattr(request.app.state, "counters", None)
         if counters is not None:
             counters.clear()
+        pipeline = getattr(request.app.state, "detection_pipeline", None)
+        if pipeline is not None and hasattr(pipeline, "clear_run_dedupe"):
+            pipeline.clear_run_dedupe()
 
     return clear_tracker
 
@@ -213,29 +262,27 @@ async def start_analysis_for_asset(
                             app.state.last_batch_event_ids = []
                             await bus.publish(TOPIC_DETECTIONS, detection)
                             ids.extend(list(getattr(app.state, "last_batch_event_ids", []) or []))
-                    else:
-                        if detections:
-                            cam = str(detections[0].get("camera_id"))
-                            tracker = getattr(app.state, "zone_tracker", None)
-                            if tracker is not None:
-                                tracker.clear_camera(cam)
-                            line_tracker = getattr(app.state, "line_tracker", None)
-                            if line_tracker is not None:
-                                line_tracker.clear_camera(cam)
-                        ids = await pipeline.handle_batch(
-                            detections,
-                            once_per_track=True,
-                            metrics_scope="video_lab",
-                            analysis_run_id=analysis_run_id,
-                            finalize=True,
-                        )
-
-                    if ids:
                         for event_id in ids:
                             row = await session.get(Event, event_id)
                             if row is not None:
                                 await broadcast_event_created(event_to_payload(row))
-                    return ids
+                        return ids
+
+                    def clear_trackers(cam: str) -> None:
+                        tracker = getattr(app.state, "zone_tracker", None)
+                        if tracker is not None:
+                            tracker.clear_camera(cam)
+                        line_tracker = getattr(app.state, "line_tracker", None)
+                        if line_tracker is not None:
+                            line_tracker.clear_camera(cam)
+
+                    return await _run_pipeline_chunked(
+                        pipeline=pipeline,
+                        detections=detections,
+                        analysis_run_id=analysis_run_id,
+                        session=session,
+                        clear_trackers=clear_trackers,
+                    )
 
                 def clear(camera_id: str) -> None:
                     tracker = getattr(app.state, "zone_tracker", None)
@@ -454,3 +501,230 @@ async def patch_track_review(
         track_id=track_id,
         review_status=status,
     )
+
+
+# ── Real-time simulation (Phase 1.6) ─────────────────────────────────────────
+
+
+async def _release_stale_analysis_lock_if_needed() -> None:
+    """If the global analysis lock points at a finished simulation, free it."""
+    from app.domain.video_lab import analysis_lock
+    from app.domain.video_lab import simulation as sim
+
+    active = analysis_lock.active_job_id()
+    if not active:
+        return
+    if sim.job_id_has_live_simulation(active):
+        return
+    logger.warning("releasing_stale_analysis_lock job=%s", active)
+    analysis_lock.release(active)
+    # Mark orphaned DB job finished so UI/history stay consistent.
+    try:
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            from app.adapters.models import VideoLabJob
+
+            job = await session.get(VideoLabJob, active)
+            if job is not None and job.status == "running":
+                job.status = "completed"
+                from datetime import UTC, datetime
+
+                job.finished_at = datetime.now(UTC)
+                await session.commit()
+    except Exception:
+        logger.exception("stale_job_mark_failed job=%s", active)
+
+
+@router.post("/assets/{asset_id}/simulate")
+async def start_asset_simulation(
+    asset_id: str,
+    request: Request,
+    body: dict[str, Any] | None = None,
+    _user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Start incremental real-time (or accelerated) simulation for an MP4 asset."""
+    _require_video_lab()
+    from datetime import UTC, datetime
+
+    from app.domain.video_lab import analysis_lock
+    from app.domain.video_lab import simulation as sim
+
+    body = body or {}
+    asset = await video_lab.get_asset(db, asset_id)
+    # Previous sim may have finished without releasing the single-analysis lock.
+    await _release_stale_analysis_lock_if_needed()
+    job = await video_lab.create_running_job(db, asset_id=asset_id)
+    pipeline = getattr(request.app.state, "detection_pipeline", None)
+    if pipeline is None:
+        analysis_lock.release(job.id)
+        raise AppError("צינור זיהוי לא זמין", code="pipeline_unavailable", status_code=503)
+
+    session_factory = get_session_factory()
+    job_id = job.id
+
+    async def publish_chunk(
+        detections: list[dict[str, Any]], analysis_run_id: str, finalize: bool
+    ) -> list[str]:
+        ids = await pipeline.handle_batch(
+            detections,
+            once_per_track=True,
+            metrics_scope="video_lab",
+            analysis_run_id=analysis_run_id,
+            finalize=False,
+            allow_stale_expiry=False,
+            emit_exit_rules=False,
+        )
+        if ids:
+            async with session_factory() as session:
+                for event_id in ids:
+                    row = await session.get(Event, event_id)
+                    if row is not None:
+                        payload = dict(row.payload_json or {})
+                        payload["source"] = "development_video"
+                        payload["simulation"] = True
+                        payload["video_lab_asset_id"] = asset_id
+                        payload["video_lab_job_id"] = job_id
+                        payload["simulation_session_id"] = analysis_run_id
+                        row.payload_json = payload
+                        await session.commit()
+                        await broadcast_event_created(event_to_payload(row))
+        return ids
+
+    def clear_tracker(camera_id: str) -> None:
+        tracker = getattr(request.app.state, "zone_tracker", None)
+        if tracker is not None:
+            tracker.clear_camera(camera_id)
+        line_tracker = getattr(request.app.state, "line_tracker", None)
+        if line_tracker is not None:
+            line_tracker.clear_camera(camera_id)
+        counters = getattr(request.app.state, "counters", None)
+        if counters is not None:
+            counters.clear()
+        if hasattr(pipeline, "clear_run_dedupe"):
+            pipeline.clear_run_dedupe()
+
+    async def finalize_fn(camera_id: str, analysis_run_id: str) -> list[str]:
+        return await pipeline.finalize_stream(
+            camera_id,
+            metrics_scope="video_lab",
+            analysis_run_id=analysis_run_id,
+            emit_exit_rules=False,
+        )
+
+    async def on_complete(sess: Any) -> None:
+        analysis_lock.release(job_id)
+        try:
+            async with session_factory() as session:
+                from app.adapters.models import VideoLabJob
+
+                row = await session.get(VideoLabJob, job_id)
+                if row is None:
+                    return
+                if sess.state.value == "failed":
+                    row.status = "failed"
+                    row.error_he = sess.error_he
+                elif sess.state.value == "stopped":
+                    row.status = "completed"
+                else:
+                    row.status = "completed"
+                row.finished_at = datetime.now(UTC)
+                row.event_ids_json = list(sess.event_ids)
+                row.summary_json = {
+                    **(row.summary_json or {}),
+                    "simulation": True,
+                    "simulation_session_id": sess.id,
+                    "events_created": sess.events_count,
+                    "detections_count": sess.detections_count,
+                }
+                await session.commit()
+        except Exception:
+            logger.exception("simulation_job_finalize_failed job=%s", job_id)
+
+    try:
+        session = await sim.start_simulation(
+            asset=asset,
+            job_id=job_id,
+            publish_chunk=publish_chunk,
+            clear_tracker=clear_tracker,
+            finalize_fn=finalize_fn,
+            on_complete=on_complete,
+            mode=str(body.get("mode") or "realtime"),
+            execution_provider=str(body.get("execution_provider") or "auto"),
+            frame_stride=int(body.get("frame_stride") or 1),
+            test_start_datetime=body.get("test_start_datetime"),
+            prefer_onnx=True,
+        )
+    except Exception:
+        analysis_lock.release(job_id)
+        raise
+    return sim.session_to_dict(session)
+
+
+@router.get("/simulate/{session_id}")
+async def get_simulation(
+    session_id: str,
+    _user: CurrentUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_video_lab()
+    from app.domain.video_lab import simulation as sim
+
+    session = sim.get_session(session_id)
+    if session is None:
+        raise NotFoundError("סשן סימולציה לא נמצא")
+    return sim.session_to_dict(session)
+
+
+@router.post("/simulate/{session_id}/pause")
+async def pause_simulation(
+    session_id: str,
+    _user: CurrentUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_video_lab()
+    from app.domain.video_lab import simulation as sim
+
+    session = sim.pause_session(session_id)
+    if session is None:
+        raise NotFoundError("סשן סימולציה לא נמצא")
+    return sim.session_to_dict(session)
+
+
+@router.post("/simulate/{session_id}/resume")
+async def resume_simulation(
+    session_id: str,
+    _user: CurrentUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_video_lab()
+    from app.domain.video_lab import simulation as sim
+
+    session = sim.resume_session(session_id)
+    if session is None:
+        raise NotFoundError("סשן סימולציה לא נמצא")
+    return sim.session_to_dict(session)
+
+
+@router.post("/simulate/{session_id}/stop")
+async def stop_simulation(
+    session_id: str,
+    request: Request,
+    _user: CurrentUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_video_lab()
+    from app.domain.video_lab import simulation as sim
+
+    pipeline = getattr(request.app.state, "detection_pipeline", None)
+
+    async def finalize_fn(camera_id: str, analysis_run_id: str) -> list[str]:
+        if pipeline is None:
+            return []
+        return await pipeline.finalize_stream(
+            camera_id,
+            metrics_scope="video_lab",
+            analysis_run_id=analysis_run_id,
+            emit_exit_rules=False,
+        )
+
+    session = await sim.stop_session(session_id, finalize_fn=finalize_fn)
+    if session is None:
+        raise NotFoundError("סשן סימולציה לא נמצא")
+    return sim.session_to_dict(session)

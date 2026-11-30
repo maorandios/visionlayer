@@ -230,4 +230,6 @@ export type {
   BenchmarkHistoryItem,
   TrackReviewStatus,
   AiTestDebugBundle,
+  SimulationSession,
+  SimulationOverlayFrame,
 } from "@/lib/types-video-lab";

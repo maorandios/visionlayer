@@ -203,6 +203,10 @@ def diagnose_rules(
                 track_id = int(det["track_id"]) if det.get("track_id") is not None else None
                 if track_id is None:
                     continue
+                try:
+                    pt = detection_point_normalized(bbox, frame_size)
+                except ValueError:
+                    pt = None
                 transitions = tracker.update(
                     camera_id=camera_id,
                     track_id=track_id,
@@ -211,6 +215,7 @@ def diagnose_rules(
                     inside=inside,
                     at=at,
                     dwell_threshold_sec=dwell_thr,
+                    point=pt,
                 )
                 for tr in transitions:
                     if tr.kind == "zone_enter":
@@ -223,6 +228,14 @@ def diagnose_rules(
                         if first_in_zone_sec is None:
                             first_in_zone_sec = video_sec
                         max_duration = max(max_duration, float(tr.duration_seconds))
+
+            # End-of-video finalize: objects still inside must count as exits
+            # (matches DetectionPipeline finalize=True behavior).
+            last_det_ts = max((_to_dt(float(d["timestamp"])) for d in target_dets), default=None)
+            if last_det_ts is not None:
+                for _tid, _cls, tr in tracker.flush_camera(camera_id, now=last_det_ts):
+                    if tr.zone_id == zone_id:
+                        exit_count += 1
 
             if trigger == "zone_enter":
                 if enter_count == 0:

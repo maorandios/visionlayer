@@ -299,7 +299,9 @@ def test_official_boundary_module_exists() -> None:
 
     caps = boundary.vision_capabilities()
     assert caps["active_backend"] == "development"
-    assert caps["backends"]["deepstream"]["implemented"] is False
+    # Replay skeleton is available; native Jetson runtime is not.
+    assert caps["backends"]["deepstream"]["implemented"] is True
+    assert caps["backends"]["deepstream"]["native_implemented"] is False
     health = boundary.vision_health()
     assert health["healthy"] is True
 

@@ -139,9 +139,11 @@ describe("rule wizard UI — universal flow", () => {
     expect(src).toContain("focus-shell");
   });
 
-  it("Video Lab create-rule deep-links into the wizard with camera preselected", () => {
+  it("Video Lab embeds rule wizard with camera preselected", () => {
     const lab = read("app/(shell)/dev/video-lab/page.tsx");
-    expect(lab).toMatch(/\/rules\/new\?cameraId=/);
+    expect(lab).toContain("RuleWizard");
+    expect(lab).toContain("presetCameraId");
+    expect(lab).toContain("embedded");
     expect(read("app/(shell)/rules/new/page.tsx")).toContain("labReturnHref");
   });
 

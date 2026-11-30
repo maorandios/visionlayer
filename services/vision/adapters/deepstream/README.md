@@ -1,37 +1,78 @@
-# DeepStream adapter (placeholder)
+# DeepStream adapter (replay skeleton)
 
-**Status:** Not implemented. Do not import NVIDIA SDKs here yet.
+**Status:** Replay transport implemented. **Native DeepStream / Jetson is NOT implemented.**
 
-## Contract
+No imports of `pyds`, CUDA, TensorRT, GStreamer, or NvDCF.
 
-When implemented, this package must:
-
-1. Run decode + TensorRT inference + NvDCF (or equivalent) under Jetson/DeepStream.
-2. Map detector-native class IDs through `services/vision/class_mapping.py`.
-3. Emit **only** Unified Detection objects validated by `detection_contract.validate_detection`.
-4. Expose analysis through `services/vision/boundary.py` (same Product-facing façade).
-
-## Must emit
-
-See `shared/schemas/detection.schema.json` and `detection_contract.py`:
-
-- `class` — VisionLayer canonical name (never raw COCO/DeepStream numeric ids)
-- `bbox` — `[x1,y1,x2,y2]` in **full original frame** pixels (unmap letterbox/mux)
-- `timestamp` — absolute Unix seconds for Product time
-- `video_timestamp_sec` — media-relative seconds when analyzing files
-- `frame_index` — when a seekable source exists
-- `track_id` — NvDCF integer id for the current stream/run
-- `frame_size` — original frame `[width, height]`
-- `source` — `"deepstream"`
-
-## Must NOT
-
-- Call MetricsEngine / Rule Engine / spatial trackers
-- Emit DeepStream analytics (nvdsanalytics) as a replacement for VisionLayer spatial
-- Leak TensorRT / Gst / pyds types into `edge-api`
-
-Product path after DeepStream:
+## Architecture
 
 ```text
-DeepStreamVisionBackend → boundary.analyze_* → Detection[] → DetectionPipeline → Spatial → Metrics/Rules
+JSONL fixture  (today)          future Jetson
+     │                                │
+     ▼                                ▼
+DeepStreamJsonlSource          NvDsBatchMeta / pyds probe
+     │                                │
+     └────────────┬───────────────────┘
+                  ▼
+         DeepStreamFrameMetadata  (models.py)
+                  ▼
+              mapper.py
+                  ▼
+         Unified Detection  (detection_contract)
+                  ▼
+         boundary.py → DetectionPipeline → Spatial → Metrics / Rules
 ```
+
+## What future native code replaces
+
+**Only** the metadata source / probe:
+
+| Today | Future |
+|-------|--------|
+| `replay/deepstream_jsonl_source.py` | Gst buffer → `NvDsBatchMeta` → frame/object meta → `DeepStreamFrameMetadata` |
+| `transport="replay"` | `transport="native"` |
+
+**Do not rewrite:** `mapper.py`, Detection contract, DetectionPipeline, Spatial Engine.
+
+Conceptual native path:
+
+```text
+GstBuffer → NvDsBatchMeta → NvDsFrameMeta → NvDsObjectMeta
+  → fill DeepStreamFrameMetadata / DeepStreamObjectMetadata
+  → mapper.map_frame_to_detections()
+  → VisionLayer Detection (source="deepstream")
+```
+
+## Coordinate space
+
+Mapper output bbox is **full original camera frame** `[x1,y1,x2,y2]`.
+
+Native DeepStream **must** undo streammux scale / resize / letterbox / padding
+before mapping. Replay fixtures already use full-frame coordinates.
+
+## Class IDs
+
+Pass a per-detector `class_id_map` into `DeepStreamVisionBackend`. Default for
+replay fixtures is COCO-subset in `class_mapping.DEEPSTREAM_REPLAY_CLASS_ID_MAP`.
+Do not assume those IDs for future RF-DETR / TensorRT engines.
+
+Unknown class IDs are **skipped** (diagnostic counter) — never mapped to
+`vehicle` or a generic `object`.
+
+## Track IDs
+
+`object_id` → `track_id`. NvDCF IDs are stream/session scoped. No ReID merge.
+
+## Enable via boundary
+
+```bash
+VISION_BACKEND=deepstream_replay
+VISION_DEEPSTREAM_FIXTURE=/path/to/fixture.jsonl
+```
+
+Default remains YOLOX + ByteTrack (`VISION_BACKEND=development`).
+
+## Health honesty
+
+- replay: `status=ready`, `native_runtime_available=false`
+- native without SDKs: `status=unavailable`, reason documented

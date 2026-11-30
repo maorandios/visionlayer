@@ -3,32 +3,27 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 describe("video lab UI", () => {
-  it("page wires upload analyze progress and unique-track gallery", () => {
+  it("page wires upload simulation workspace and progressive events", () => {
     const src = readFileSync(resolve(__dirname, "page.tsx"), "utf8");
     expect(src).toContain("api.videoLab.upload");
+    expect(src).toContain("api.videoLab.simulate");
     expect(src).toContain("api.videoLab.analyze");
     expect(src).toContain("api.videoLab.getJob");
+    expect(src).toContain("api.videoLab.getSimulation");
     expect(src).toContain("analysisProgress");
-    expect(src).toContain("track_gallery");
-    expect(src).toContain("TrackCard");
-    expect(src).toContain("detectionGallery");
-    expect(src).toContain("metricDetections");
-    expect(src).toContain("metricUniqueObjects");
-    expect(src).toContain("metricFalsePositives");
-    expect(src).toContain("analysisHistory");
-    expect(src).toContain("setTrackReview");
-    expect(src).toContain("showSourceVideo");
-    expect(src).toContain("devDiagnostics");
+    expect(src).toContain("SimulationStage");
+    expect(src).toContain("RuleWizard");
     expect(src).toContain("willSearch");
     expect(src).toContain("canAnalyze");
     expect(src).toContain("labHref");
     expect(src).toContain("returnTo");
     expect(src).toContain("syncUrl");
     expect(src).toContain("video-lab-results");
-    expect(src).toContain("clearResultsView");
     expect(src).toContain("lab=1");
     expect(src).toContain("runId");
     expect(src).toContain("VideoLabInner");
+    expect(src).toContain("execution_provider");
+    expect(src).toContain("צייר אזור");
     expect(src).not.toContain("jumpToFrame");
     expect(src).not.toContain("BestFrameCard");
   });

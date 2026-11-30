@@ -32,7 +32,7 @@ Nothing below Unified Detection knows which detector/runtime produced the data.
 |--------|------|
 | `boundary.py` | **Only** Product-facing façade |
 | `lab_api.py` | Development backend implementation (YOLOX/ByteTrack factories) |
-| `adapters/deepstream/` | Placeholder — must emit same Detection contract |
+| `adapters/deepstream/` | Replay skeleton (JSONL → mapper → Detection); native Jetson TBD |
 | `adapters/fake.py` | Contract-only backend for replaceability tests |
 | `VisionAdapter` Protocol | Long-term stream-oriented API; DevelopmentDetectorAdapter wraps lab internals |
 

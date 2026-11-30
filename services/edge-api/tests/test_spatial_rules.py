@@ -33,9 +33,10 @@ def test_zone_enter_fires_once_on_outside_to_inside() -> None:
 
 
 def test_zone_reentry_two_enters() -> None:
+    # Outside must last longer than exit hysteresis (~0.45s) to count as a real leave.
     tracker = ZonePresenceTracker()
     enters = 0
-    for inside, t in [(False, 0), (True, 1), (False, 2), (True, 3)]:
+    for inside, t in [(False, 0), (True, 1), (False, 2), (False, 2.6), (True, 3.5)]:
         evs = tracker.update(
             camera_id="cam",
             track_id=7,
@@ -48,10 +49,151 @@ def test_zone_reentry_two_enters() -> None:
     assert enters == 2
 
 
+def test_zone_boundary_flutter_does_not_reenter() -> None:
+    """Brief outside blips (< hysteresis) must not emit exit+enter spam."""
+    tracker = ZonePresenceTracker(exit_hysteresis_sec=0.45)
+    kinds: list[str] = []
+    # Enter, then flutter outside/inside faster than hysteresis
+    sequence = [
+        (True, 0.0),
+        (True, 0.2),
+        (False, 0.3),
+        (True, 0.4),
+        (False, 0.5),
+        (True, 0.55),
+        (True, 1.0),
+    ]
+    for inside, t in sequence:
+        evs = tracker.update(
+            camera_id="cam",
+            track_id=4,
+            zone_id="road",
+            object_class="car",
+            inside=inside,
+            at=_ts(t),
+            point=(0.5, 0.6),
+        )
+        kinds.extend(e.kind for e in evs)
+    assert kinds.count("zone_enter") == 1
+    assert kinds.count("zone_exit") == 0
+
+
+def test_track_id_split_while_inside_does_not_reenter() -> None:
+    """ByteTrack ID change mid-zone must not emit a second zone_enter."""
+    tracker = ZonePresenceTracker(
+        fragment_window_sec=1.2,
+        fragment_radius=0.04,
+        fragment_min_stale_sec=0.3,
+    )
+    enters = 0
+    # Track 10 enters then goes silent (lost) while still "in"
+    for t in (0.0, 0.3, 0.5):
+        evs = tracker.update(
+            camera_id="cam",
+            track_id=10,
+            zone_id="road",
+            object_class="car",
+            inside=True,
+            at=_ts(t),
+            point=(0.48, 0.55),
+        )
+        enters += sum(1 for e in evs if e.kind == "zone_enter")
+    # Same car reappears as track 99 after donor is stale (≥0.3s)
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=99,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(0.9),
+        point=(0.50, 0.56),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    assert enters == 1
+    assert tracker.duration_seconds(camera_id="cam", track_id=10, zone_id="road", at=_ts(0.9)) is None
+    assert tracker.duration_seconds(camera_id="cam", track_id=99, zone_id="road", at=_ts(0.9)) is not None
+
+
+def test_track_id_split_after_brief_exit_does_not_reenter() -> None:
+    """Lost track → exit → new ID nearby within fragment window → no second enter."""
+    tracker = ZonePresenceTracker(
+        exit_hysteresis_sec=0.45,
+        fragment_window_sec=1.2,
+        fragment_radius=0.04,
+    )
+    enters = 0
+    exits = 0
+    seq = [
+        (10, True, 0.0, (0.4, 0.5)),
+        (10, True, 0.5, (0.42, 0.5)),
+        (10, False, 1.0, (0.43, 0.52)),
+        (10, False, 1.6, (0.44, 0.53)),  # confirmed exit
+        (22, True, 2.0, (0.45, 0.55)),  # fragmented reappear (within 0.04)
+    ]
+    for tid, inside, t, pt in seq:
+        evs = tracker.update(
+            camera_id="cam",
+            track_id=tid,
+            zone_id="road",
+            object_class="car",
+            inside=inside,
+            at=_ts(t),
+            point=pt,
+        )
+        enters += sum(1 for e in evs if e.kind == "zone_enter")
+        exits += sum(1 for e in evs if e.kind == "zone_exit")
+    assert enters == 1
+    assert exits == 1
+
+
+def test_two_distinct_cars_still_get_two_enters() -> None:
+    """Far-apart cars in the same zone must not be coalesced."""
+    tracker = ZonePresenceTracker()
+    enters = 0
+    for tid, pt, t in [(1, (0.2, 0.5), 0.0), (2, (0.8, 0.5), 0.3)]:
+        evs = tracker.update(
+            camera_id="cam",
+            track_id=tid,
+            zone_id="road",
+            object_class="car",
+            inside=True,
+            at=_ts(t),
+            point=pt,
+        )
+        enters += sum(1 for e in evs if e.kind == "zone_enter")
+    assert enters == 2
+
+
+def test_two_live_neighbors_both_enter() -> None:
+    """Two people updating in the same zone must each get zone_enter."""
+    tracker = ZonePresenceTracker()
+    enters = 0
+    # Both tracks keep receiving frames — neither is stale.
+    seq = [
+        (1, 0.0, (0.48, 0.55)),
+        (1, 0.1, (0.48, 0.55)),
+        (2, 0.12, (0.50, 0.56)),  # nearby but live neighbor
+        (1, 0.2, (0.49, 0.55)),
+        (2, 0.22, (0.51, 0.56)),
+    ]
+    for tid, t, pt in seq:
+        evs = tracker.update(
+            camera_id="cam",
+            track_id=tid,
+            zone_id="plaza",
+            object_class="person",
+            inside=True,
+            at=_ts(t),
+            point=pt,
+        )
+        enters += sum(1 for e in evs if e.kind == "zone_enter")
+    assert enters == 2
+
+
 def test_zone_exit_fires_once() -> None:
     tracker = ZonePresenceTracker()
     exits = 0
-    for inside, t in [(True, 0), (True, 1), (False, 2), (False, 3)]:
+    for inside, t in [(True, 0), (True, 1), (False, 2), (False, 2.6), (False, 3)]:
         evs = tracker.update(
             camera_id="cam",
             track_id=2,
@@ -147,7 +289,7 @@ def test_dwell_resets_on_reentry() -> None:
             dwell_threshold_sec=5.0,
         )
         dwells += sum(1 for e in evs if e.kind == "dwell_threshold_reached")
-    # exit
+    # exit (must stay outside longer than hysteresis)
     tracker.update(
         camera_id="cam",
         track_id=5,
@@ -155,6 +297,15 @@ def test_dwell_resets_on_reentry() -> None:
         object_class="person",
         inside=False,
         at=_ts(7),
+        dwell_threshold_sec=5.0,
+    )
+    tracker.update(
+        camera_id="cam",
+        track_id=5,
+        zone_id="z",
+        object_class="person",
+        inside=False,
+        at=_ts(7.6),
         dwell_threshold_sec=5.0,
     )
     # re-enter and dwell again

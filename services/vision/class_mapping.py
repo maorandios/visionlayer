@@ -2,13 +2,18 @@
 
 Numeric / vendor-specific IDs must never leave the vision backend.
 Product Logic only sees canonical strings: person, car, truck, bus, motorcycle, bicycle.
+
+Class ID maps are **per detector backend** — do not assume COCO indices for
+future RF-DETR / TensorRT engines. Pass an explicit map into DeepStream mapper.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from detection_contract import CANONICAL_CLASSES
 
-# COCO-80 indices used by YOLOX ONNX weights in this repo.
+# COCO-80 indices used by YOLOX ONNX weights and DeepStream replay fixtures.
 COCO_ID_TO_NAME: dict[int, str] = {
     0: "person",
     1: "bicycle",
@@ -17,6 +22,9 @@ COCO_ID_TO_NAME: dict[int, str] = {
     5: "bus",
     7: "truck",
 }
+
+# Default map for DeepStream JSONL replay (same COCO subset; override per engine).
+DEEPSTREAM_REPLAY_CLASS_ID_MAP: dict[int, str] = dict(COCO_ID_TO_NAME)
 
 # Aliases some models emit → VisionLayer canonical.
 NATIVE_NAME_ALIASES: dict[str, str] = {
@@ -31,9 +39,13 @@ NATIVE_NAME_ALIASES: dict[str, str] = {
 }
 
 
-def map_native_class_id(class_id: int) -> str | None:
+def map_native_class_id(
+    class_id: int,
+    id_map: Mapping[int, str] | None = None,
+) -> str | None:
     """Map detector numeric class id → canonical name, or None if unsupported."""
-    name = COCO_ID_TO_NAME.get(int(class_id))
+    table = id_map if id_map is not None else COCO_ID_TO_NAME
+    name = table.get(int(class_id))
     if name is None:
         return None
     return name if name in CANONICAL_CLASSES else None

@@ -48,7 +48,12 @@ def detection_in_zone(
     frame_size: Sequence[int | float],
     polygon: Sequence[Sequence[float]],
 ) -> bool:
-    """True if detection bottom-center (normalized) is inside zone polygon."""
+    """True if detection bottom-center (feet) is inside the zone polygon.
+
+    Uses the floor contact point of the box — not full-box containment — so a
+    person whose torso overlaps a floor zone still only counts when their feet
+    are inside.
+    """
     pixel = bbox_bottom_center(bbox)
     normalized = normalize_point(pixel, frame_size)
     return point_in_polygon(normalized, polygon)

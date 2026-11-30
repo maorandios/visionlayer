@@ -1,3 +1,45 @@
+export type SimulationOverlayFrame = {
+  frame_index?: number;
+  timestamp_sec: number;
+  boxes: Array<{
+    track_id?: number | null;
+    class?: string;
+    confidence?: number;
+    bbox?: number[];
+    anchor_px?: number[];
+  }>;
+};
+
+export type SimulationSession = {
+  id: string;
+  asset_id: string;
+  camera_id: string;
+  job_id: string;
+  mode: "realtime" | "accelerated" | string;
+  execution_provider: string;
+  frame_stride: number;
+  state: "idle" | "running" | "paused" | "completed" | "stopped" | "failed" | string;
+  error_he: string | null;
+  base_unix_ts: number;
+  video_duration_sec: number;
+  source_fps: number;
+  current_video_sec: number;
+  frames_analyzed: number;
+  detections_count: number;
+  events_count: number;
+  active_tracks: number;
+  infer_fps: number;
+  latency_ms: number;
+  queue_depth: number;
+  behind_realtime: boolean;
+  effective_provider: string | null;
+  event_ids: string[];
+  overlays: SimulationOverlayFrame[];
+  inspector_tail: unknown[];
+  started_at: number | null;
+  finished_at: number | null;
+};
+
 export type VideoLabAsset = {
   id: string;
   camera_id: string;
@@ -198,6 +240,7 @@ export type VideoLabJob = {
     tracker_name?: string;
     benchmark_run_id?: string;
     benchmark?: BenchmarkRun;
+    rule_inspector?: RuleInspectorPayload;
   };
   overlays: Array<{
     frame_index: number;
@@ -221,6 +264,50 @@ export type VideoLabJob = {
   started_at: string | null;
   finished_at: string | null;
   created_at: string | null;
+};
+
+export type RuleInspectorDecision = {
+  video_time_sec: number;
+  video_time: string;
+  rule_id: string;
+  rule_name: string;
+  trigger: string;
+  object_class: string;
+  track_id: number;
+  confidence: number;
+  position_ref?: string;
+  inside_zone?: boolean | null;
+  zone_id?: string | null;
+  previous_spatial_state?: string | null;
+  current_spatial_state?: string | null;
+  dwell_seconds?: number | null;
+  spatial_events?: string[];
+  class_filter: string;
+  schedule: string;
+  cooldown: string;
+  result: string;
+  reject_reason?: string | null;
+  event_type?: string | null;
+  message_he?: string | null;
+};
+
+export type RuleInspectorPayload = {
+  position_semantics?: string;
+  timestamp_semantics?: string;
+  decisions: RuleInspectorDecision[];
+  decisions_truncated?: boolean;
+  events?: Array<{
+    event_id: string;
+    rule_id: string | null;
+    type: string;
+    track_id: number | null;
+    object_class: string | null;
+    video_time_sec?: number | null;
+    video_time?: string;
+    message_he?: string | null;
+    finalized?: boolean;
+  }>;
+  triggered_rule_ids?: string[];
 };
 
 /** Developer AI Test debug bundle (from same analysis run as product Activity/Events). */

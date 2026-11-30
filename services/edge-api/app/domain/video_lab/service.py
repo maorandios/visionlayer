@@ -48,6 +48,27 @@ ClearTrackerFn = Callable[[str], None]
 
 BUSY_HE = "ניתוח אחר כבר רץ. המתינו לסיומו לפני הפעלת ניתוח נוסף."
 
+
+def parse_test_start_unix(test_start_datetime: str | None) -> float | None:
+    """Parse AI Test / Video Lab recording-start clock into Unix seconds.
+
+    Behavioral rule timing uses ``base_unix_ts + video_timestamp_sec``. When the
+    operator supplies ``test_start_datetime``, that becomes ``base_unix_ts`` so
+    schedule windows evaluate against the simulated recording clock rather than
+    wall-clock ``time.time()`` at analysis start.
+    """
+    if not test_start_datetime or not str(test_start_datetime).strip():
+        return None
+    raw = str(test_start_datetime).strip()
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        logger.warning("invalid_test_start_datetime value=%s", raw)
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return float(dt.timestamp())
+
 # Detector confidence snapshot for Benchmark Run config (mirrors yolox_onnx defaults)
 _DETECTOR_CONFIDENCE = {
     "conf_threshold": 0.40,
@@ -434,6 +455,7 @@ async def run_analysis(
             DEBUG_FRAME_STRIDE if debug_mode else int(runtime.frame_stride)
         )
 
+        base_unix_ts = parse_test_start_unix(test_start_datetime)
         result = await asyncio.to_thread(
             lambda: analyze_uploaded_video(
                 video_path=asset.stored_path,
@@ -446,6 +468,7 @@ async def run_analysis(
                 conf_threshold=det_conf,
                 score_threshold=det_score,
                 uniform_threshold=uniform_thr,
+                base_unix_ts=base_unix_ts,
             )
         )
 
@@ -636,6 +659,7 @@ async def run_analysis(
         )
 
         from app.domain.video_lab.debug_bundle import build_debug_bundle
+        from app.domain.video_lab.rule_inspector import build_rule_inspector
 
         overlay_payload = [
             {
@@ -645,6 +669,16 @@ async def run_analysis(
             }
             for o in result.overlays
         ]
+        rule_inspector = build_rule_inspector(
+            camera_id=asset.camera_id,
+            rules=rules,
+            zones=zones,
+            lines=lines,
+            detections=result.detections,
+            base_unix_ts=result.base_unix_ts,
+            triggered_rule_ids=rules_triggered,
+            event_rows=event_rows,
+        )
         debug_payload = build_debug_bundle(
             run_id=benchmark_run.id,
             camera_id=asset.camera_id,
@@ -702,6 +736,7 @@ async def run_analysis(
             "debug_mode": debug_mode,
             "correctness_mode": debug_mode,
             "debug": debug_payload,
+            "rule_inspector": rule_inspector,
         }
         metrics = {
             "video_duration_sec": result.metrics.video_duration_sec,

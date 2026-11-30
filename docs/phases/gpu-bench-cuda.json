@@ -1,0 +1,66 @@
+{
+  "mode_requested": "cuda",
+  "provider_info": {
+    "mode": "cuda",
+    "requested_providers": [
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "available_providers": [
+      "TensorrtExecutionProvider",
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "active_providers": [
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "using_cuda": true,
+    "fallback_reason": null,
+    "init_error": null,
+    "cuda_preload_ok": true,
+    "gpu_device_name": "NVIDIA GeForce RTX 4050 Laptop GPU",
+    "model_path": "C:\\VISIONLAYER\\data\\models\\yolox_s.onnx",
+    "model_name": "yolox_s.onnx"
+  },
+  "model": "C:\\VISIONLAYER\\data\\models\\yolox_s.onnx",
+  "video": "C:\\VISIONLAYER\\data\\test-videos\\vlab_45be5df903ba.mp4",
+  "video_meta": {
+    "width": 1280,
+    "height": 720,
+    "fps": 25.0,
+    "duration_sec": 18.48,
+    "frame_count": 462
+  },
+  "frame_stride": 3,
+  "model_init_sec": 0.6182,
+  "frames_read": 462,
+  "frames_analyzed_by_detector": 154,
+  "detector_inference_ms_total": 10474.37,
+  "detector_inference_ms_avg": 68.015,
+  "inference_fps": 14.7,
+  "e2e_sec": 15.8501,
+  "e2e_fps_analyzed": 9.72,
+  "detections_count": 3447,
+  "unique_tracks": 126,
+  "class_counts": {
+    "person": 303,
+    "car": 2790,
+    "motorcycle": 257,
+    "truck": 91,
+    "bus": 6
+  },
+  "gpu_before": {
+    "gpu_name": "NVIDIA GeForce RTX 4050 Laptop GPU",
+    "gpu_util_pct": 5.0,
+    "vram_used_mib": 3243.0,
+    "vram_total_mib": 6141.0
+  },
+  "gpu_after": {
+    "gpu_name": "NVIDIA GeForce RTX 4050 Laptop GPU",
+    "gpu_util_pct": 23.0,
+    "vram_used_mib": 3412.0,
+    "vram_total_mib": 6141.0
+  },
+  "using_cuda": true
+}

@@ -37,3 +37,10 @@ def test_detection_in_zone_uses_bottom_center() -> None:
 def test_detection_outside_zone() -> None:
     bbox = [10, 10, 40, 40]
     assert detection_in_zone(bbox, [1920, 1080], SQUARE) is False
+
+
+def test_torso_overlap_without_feet_is_outside() -> None:
+    """Body can overlap the zone while feet (bottom-center) stay outside."""
+    # Bottom-center at x=1600 → 0.833 outside square (right edge 0.8)
+    bbox = [1500, 400, 1700, 600]
+    assert detection_in_zone(bbox, [1920, 1080], SQUARE) is False

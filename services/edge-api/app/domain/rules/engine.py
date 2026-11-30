@@ -144,6 +144,15 @@ def _line_label(ctx: DetectionContext, line_id: str | None) -> str:
     return names.get(line_id, line_id)
 
 
+def _schedule_timezone() -> str:
+    try:
+        from app.core.config import get_settings
+
+        return str(getattr(get_settings(), "metrics_timezone", None) or "Asia/Jerusalem")
+    except Exception:
+        return "Asia/Jerusalem"
+
+
 def _base_gate(rule: RuleSnapshot, ctx: DetectionContext) -> bool:
     if not rule.enabled or not ctx.camera_enabled or ctx.track_id is None:
         return False
@@ -156,7 +165,11 @@ def _base_gate(rule: RuleSnapshot, ctx: DetectionContext) -> bool:
     camera_id = conditions.get("camera_id")
     if camera_id and camera_id != ctx.camera_id:
         return False
-    if not is_within_schedule(ctx.timestamp, conditions.get("schedule")):
+    if not is_within_schedule(
+        ctx.timestamp,
+        conditions.get("schedule"),
+        timezone=_schedule_timezone(),
+    ):
         return False
     trigger = infer_trigger(conditions)
     if _cooldown_applies(trigger) and not _cooldown_ok(rule, ctx.timestamp):

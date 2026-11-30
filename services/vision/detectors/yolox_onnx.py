@@ -135,6 +135,8 @@ class YoloxOnnxDetector:
         class_filter: frozenset[str] | None = None,
         # When True, ignore per-class CLASS_CONF floors (debug / correctness mode).
         uniform_threshold: bool = False,
+        # auto | cuda | cpu — None reads VISION_EXECUTION_PROVIDER / runtime_config
+        execution_provider: str | None = None,
     ) -> None:
         self._input_size = input_size
         self._conf = conf_threshold
@@ -142,9 +144,11 @@ class YoloxOnnxDetector:
         self._score = score_threshold
         self._with_p6 = with_p6
         self._uniform_threshold = bool(uniform_threshold)
+        self._execution_provider = execution_provider
         filt = class_filter if class_filter is not None else PRIMARY_CLASSES
         self._class_filter = frozenset(c for c in filt if c in PRIMARY_CLASSES) or PRIMARY_CLASSES
         self._session = None
+        self._provider_info: dict | None = None
         self._model_path = Path(model_path) if model_path else _default_model_path()
         self._load()
 
@@ -160,6 +164,11 @@ class YoloxOnnxDetector:
     def model_path(self) -> Path:
         return self._model_path
 
+    @property
+    def provider_info(self) -> dict:
+        """Effective ORT providers after load (includes using_cuda evidence)."""
+        return dict(self._provider_info or {})
+
     def _load(self) -> None:
         if not self._model_path.is_file():
             raise FileNotFoundError(
@@ -168,36 +177,50 @@ class YoloxOnnxDetector:
             )
         import onnxruntime as ort
 
+        from execution_providers import create_inference_session, resolve_execution_mode
+
         opts = ort.SessionOptions()
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        mode = self._execution_provider
         try:
             from runtime_config import get_vision_runtime_config
 
             rt = get_vision_runtime_config()
             opts.intra_op_num_threads = int(rt.onnx_intra_op_num_threads)
             opts.inter_op_num_threads = int(rt.onnx_inter_op_num_threads)
+            if mode is None:
+                mode = rt.execution_provider
             logger.info(
-                "onnx_threads intra=%s inter=%s",
+                "onnx_threads intra=%s inter=%s execution_provider=%s",
                 opts.intra_op_num_threads,
                 opts.inter_op_num_threads,
+                resolve_execution_mode(mode),
             )
         except Exception:
             opts.intra_op_num_threads = 4
             opts.inter_op_num_threads = 1
-        self._session = ort.InferenceSession(
+            if mode is None:
+                mode = "auto"
+
+        self._session, selection = create_inference_session(
             str(self._model_path),
+            mode=resolve_execution_mode(mode),
             sess_options=opts,
-            providers=["CPUExecutionProvider"],
         )
+        self._provider_info = selection.to_dict()
+        self._provider_info["model_path"] = str(self._model_path)
+        self._provider_info["model_name"] = self._model_path.name
         # Prefer model input HW when available
         shape = self._session.get_inputs()[0].shape
         if len(shape) == 4 and all(isinstance(x, int) for x in shape[2:]):
             self._input_size = (int(shape[2]), int(shape[3]))
         logger.info(
-            "loaded_onnx_model path=%s input=%s classes=%s",
+            "loaded_onnx_model path=%s input=%s classes=%s using_cuda=%s active=%s",
             self._model_path,
             self._input_size,
             sorted(self._class_filter),
+            selection.using_cuda,
+            selection.active_providers,
         )
 
     def detect(self, image_bgr: np.ndarray) -> list[RawDetection]:

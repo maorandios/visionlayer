@@ -27,6 +27,19 @@ def _float_env(name: str, default: float) -> float:
         return default
 
 
+def _execution_mode_env() -> str:
+    raw = (
+        os.getenv("VISION_EXECUTION_PROVIDER")
+        or os.getenv("VISION_ONNX_PROVIDER")
+        or "auto"
+    ).strip().lower()
+    if raw in {"gpu", "cuda_ep"}:
+        return "cuda"
+    if raw in {"auto", "cuda", "cpu"}:
+        return raw
+    return "auto"
+
+
 @dataclass(frozen=True, slots=True)
 class VisionRuntimeConfig:
     """Conservative development defaults — protect the host CPU."""
@@ -34,6 +47,8 @@ class VisionRuntimeConfig:
     # ONNX Runtime
     onnx_intra_op_num_threads: int = 4
     onnx_inter_op_num_threads: int = 1
+    # auto | cuda | cpu — see execution_providers.py
+    execution_provider: str = "auto"
     # OpenCV
     opencv_num_threads: int = 2
     # Detector schedule: analyze every Nth frame (1 = all frames)
@@ -50,6 +65,7 @@ def get_vision_runtime_config() -> VisionRuntimeConfig:
     return VisionRuntimeConfig(
         onnx_intra_op_num_threads=max(1, _int_env("VISION_ONNX_INTRA_OP_THREADS", 4)),
         onnx_inter_op_num_threads=max(1, _int_env("VISION_ONNX_INTER_OP_THREADS", 1)),
+        execution_provider=_execution_mode_env(),
         opencv_num_threads=max(0, _int_env("VISION_OPENCV_NUM_THREADS", 2)),
         frame_stride=max(1, _int_env("VISION_FRAME_STRIDE", 3)),
         preferred_model=(os.getenv("VISION_YOLOX_MODEL") or "yolox_s").strip().lower().removesuffix(".onnx"),

@@ -1,0 +1,2 @@
+{"frame_index": 0, "pts_sec": 0.0, "camera_id": "camera-test-1", "frame_width": 1920, "frame_height": 1080, "objects": [{"class_id": 2, "confidence": 0.9, "object_id": 1, "left": 100, "top": 100, "width": 80, "height": 80}, {"class_id": 99, "confidence": 0.88, "object_id": 2, "left": 400, "top": 100, "width": 80, "height": 80}]}
+{"frame_index": 1, "pts_sec": 0.2, "camera_id": "camera-test-1", "frame_width": 1920, "frame_height": 1080, "objects": [{"class_id": 16, "confidence": 0.7, "object_id": 3, "left": 500, "top": 200, "width": 50, "height": 50}]}

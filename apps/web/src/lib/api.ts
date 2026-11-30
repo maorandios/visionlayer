@@ -369,6 +369,50 @@ export const api = {
         token,
       );
     },
+    simulate(
+      token: string,
+      id: string,
+      body?: {
+        mode?: "realtime" | "accelerated";
+        execution_provider?: "auto" | "cuda" | "cpu";
+        frame_stride?: number;
+        test_start_datetime?: string;
+      },
+    ) {
+      return request<import("@/lib/types").SimulationSession>(
+        `/api/v1/video-lab/assets/${id}/simulate`,
+        { method: "POST", body: JSON.stringify(body ?? {}) },
+        token,
+      );
+    },
+    getSimulation(token: string, sessionId: string) {
+      return request<import("@/lib/types").SimulationSession>(
+        `/api/v1/video-lab/simulate/${sessionId}`,
+        {},
+        token,
+      );
+    },
+    pauseSimulation(token: string, sessionId: string) {
+      return request<import("@/lib/types").SimulationSession>(
+        `/api/v1/video-lab/simulate/${sessionId}/pause`,
+        { method: "POST" },
+        token,
+      );
+    },
+    resumeSimulation(token: string, sessionId: string) {
+      return request<import("@/lib/types").SimulationSession>(
+        `/api/v1/video-lab/simulate/${sessionId}/resume`,
+        { method: "POST" },
+        token,
+      );
+    },
+    stopSimulation(token: string, sessionId: string) {
+      return request<import("@/lib/types").SimulationSession>(
+        `/api/v1/video-lab/simulate/${sessionId}/stop`,
+        { method: "POST" },
+        token,
+      );
+    },
     getJob(token: string, jobId: string) {
       return request<import("@/lib/types").VideoLabJob>(`/api/v1/video-lab/jobs/${jobId}`, {}, token);
     },

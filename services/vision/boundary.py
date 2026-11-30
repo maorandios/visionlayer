@@ -4,16 +4,14 @@ Product code must import vision **only** through this module (or ``lab_api``
 re-exports that forward here). Do not import detectors, trackers, ONNX, or
 cv2 inference paths from edge-api domain code.
 
-Current development backend: YOLOX ONNX + ByteTrack (encapsulated).
-Future backends (DeepStream / Hailo) must emit the same Unified Detection
-contract — see ``detection_contract.py`` and ``adapters/deepstream/``.
-
-Continuous RTSP streaming is intentionally not implemented yet; the API surface
-reserves health/capabilities and documents stream analysis for Phase 3+.
+Default development backend: YOLOX ONNX + ByteTrack (encapsulated).
+Optional dev/test backend: DeepStream **replay** (JSONL → mapper → Detection).
+Native DeepStream / Jetson is not implemented.
 """
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
@@ -34,13 +32,28 @@ from pipeline.video_analyzer import AnalysisResult
 from runtime_config import get_vision_runtime_config, resolve_model_order
 from sources.metadata import VideoValidationError, probe_video, validate_upload
 
+BACKEND_DEVELOPMENT = "development"
+BACKEND_DEEPSTREAM_REPLAY = "deepstream_replay"
+BACKEND_MOCK = "mock"
+
+
+def get_active_vision_backend() -> str:
+    """Return configured Product-facing backend name (default: development)."""
+    raw = (os.getenv("VISION_BACKEND") or BACKEND_DEVELOPMENT).strip().lower()
+    if raw in {"deepstream", "deepstream_replay", "ds_replay"}:
+        return BACKEND_DEEPSTREAM_REPLAY
+    if raw in {"mock", "fake"}:
+        return BACKEND_MOCK
+    return BACKEND_DEVELOPMENT
+
 
 def vision_capabilities() -> dict[str, Any]:
     """Advertise what the active vision stack can do (no hardware SDKs)."""
+    active = get_active_vision_backend()
     return {
         "schema_version": "1.0",
         "boundary": "services.vision.boundary",
-        "active_backend": "development",
+        "active_backend": active,
         "backends": {
             "development": {
                 "implemented": True,
@@ -49,9 +62,17 @@ def vision_capabilities() -> dict[str, Any]:
                 "modes": ["uploaded_video"],
             },
             "deepstream": {
-                "implemented": False,
-                "modes": ["uploaded_video", "rtsp"],
-                "notes": "Placeholder — must emit Unified Detection contract only.",
+                "implemented": True,  # replay transport only
+                "native_implemented": False,
+                "modes": ["jsonl_replay"],
+                "notes": (
+                    "Replay maps DeepStream-like JSONL to Unified Detection. "
+                    "Native Jetson/DeepStream runtime is not available."
+                ),
+            },
+            "deepstream_replay": {
+                "implemented": True,
+                "modes": ["jsonl_replay", "continuous_simulation"],
             },
             "hailo": {
                 "implemented": False,
@@ -67,24 +88,47 @@ def vision_capabilities() -> dict[str, Any]:
         "allowed_sources": sorted(ALLOWED_SOURCES),
         "continuous_stream": False,
         "notes": (
-            "AI Test / Video Lab use analyze_uploaded_video(). "
-            "Continuous RTSP will use a future start_stream()/stop_stream() API "
-            "on this same boundary without changing Product Logic."
+            "Default AI Test uses analyze_uploaded_video() (YOLOX+ByteTrack). "
+            "Set VISION_BACKEND=deepstream_replay + VISION_DEEPSTREAM_FIXTURE for "
+            "JSONL replay. Continuous RTSP / native DeepStream are future work."
         ),
     }
 
 
 def vision_health() -> dict[str, Any]:
-    """Lightweight health for the vision package (no GPU probe in POC)."""
+    """Health + inference-provider diagnostics (does not prove GPU until a model loads)."""
+    from execution_providers import describe_inference_runtime
+
+    active = get_active_vision_backend()
     runtime = get_vision_runtime_config()
-    return {
+    inference = describe_inference_runtime()
+    base = {
         "healthy": True,
         "boundary": "services.vision.boundary",
-        "active_backend": "development",
+        "active_backend": active,
         "continuous_stream": False,
         "runtime": runtime.to_dict() if hasattr(runtime, "to_dict") else {},
-        "message": "development backend available via analyze_uploaded_video",
+        "inference": inference,
     }
+    if active == BACKEND_DEEPSTREAM_REPLAY:
+        from adapters.deepstream.backend import DeepStreamVisionBackend
+
+        fixture = os.getenv("VISION_DEEPSTREAM_FIXTURE") or None
+        ds = DeepStreamVisionBackend(transport="replay", fixture_path=fixture)
+        base["deepstream"] = ds.health()
+        base["message"] = "deepstream_replay available (no NVIDIA runtime)"
+        return base
+    if inference.get("cuda_ep_listed"):
+        base["message"] = (
+            "development backend available; CUDA EP listed — "
+            "confirm using_cuda after model load"
+        )
+    else:
+        base["message"] = (
+            "development backend available via analyze_uploaded_video (CPU ORT build "
+            "or CUDA EP not listed)"
+        )
+    return base
 
 
 def analyze_uploaded_video(
@@ -103,10 +147,10 @@ def analyze_uploaded_video(
     uniform_threshold: bool = False,
     validate: bool = True,
 ) -> AnalysisResult:
-    """Official finite-video / AI Test analysis entrypoint.
+    """Official finite-video / AI Test analysis entrypoint (YOLOX+ByteTrack).
 
-    Returns ``AnalysisResult`` whose ``detections`` conform to the Unified
-    Detection contract. Backend internals (YOLOX, ByteTrack) stay private.
+    Always uses the development backend — DeepStream replay does not replace
+    MP4 analysis. Use ``analyze_deepstream_replay`` for JSONL fixtures.
     """
     result = _dev_analyze(
         video_path=video_path,
@@ -127,6 +171,51 @@ def analyze_uploaded_video(
     return result
 
 
+def analyze_deepstream_replay(
+    *,
+    fixture_path: Path | str | None = None,
+    camera_id: str | None = None,
+    base_unix_ts: float | None = None,
+    class_id_map: dict[int, str] | None = None,
+    transport: str = "replay",
+    validate: bool = True,
+) -> dict[str, Any]:
+    """Dev/test: DeepStream-like JSONL → Unified Detections.
+
+    Does not require NVIDIA hardware. Returns::
+
+        {"detections": [...], "diagnostics": {...}, "backend": "deepstream_replay"}
+    """
+    from adapters.deepstream.backend import DeepStreamVisionBackend
+
+    path = fixture_path or os.getenv("VISION_DEEPSTREAM_FIXTURE")
+    if not path:
+        raise ValueError(
+            "fixture_path or VISION_DEEPSTREAM_FIXTURE is required for deepstream_replay"
+        )
+    backend = DeepStreamVisionBackend(
+        transport=transport,  # type: ignore[arg-type]
+        fixture_path=path,
+        base_unix_ts=base_unix_ts,
+        class_id_map=class_id_map,
+        camera_id_override=camera_id,
+    )
+    if transport == "native":
+        return {
+            "detections": [],
+            "diagnostics": backend.health(),
+            "backend": "deepstream_native",
+            "error": "native DeepStream runtime not installed",
+        }
+    batch = backend.analyze_batch(validate=validate)
+    return {
+        "detections": batch.detections,
+        "diagnostics": batch.diagnostics.to_dict(),
+        "backend": "deepstream_replay",
+        "fixture_path": str(Path(path)),
+    }
+
+
 def analyze_detections_batch(
     detections: list[dict[str, Any]],
     *,
@@ -140,13 +229,18 @@ def analyze_detections_batch(
 
 __all__ = [
     "ALLOWED_SOURCES",
+    "BACKEND_DEEPSTREAM_REPLAY",
+    "BACKEND_DEVELOPMENT",
+    "BACKEND_MOCK",
     "CANONICAL_CLASSES",
     "AnalysisResult",
     "DetectionContractError",
     "VideoValidationError",
+    "analyze_deepstream_replay",
     "analyze_detections_batch",
     "analyze_uploaded_video",
     "build_detection",
+    "get_active_vision_backend",
     "get_vision_runtime_config",
     "probe_video",
     "resolve_model_order",
