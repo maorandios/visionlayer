@@ -9,5 +9,5 @@ features:
   cloud_sync: false
   skills: false
   natural_language_rules: false
-  semantic_search: false
+  semantic_search: true
   onvif_discovery: false

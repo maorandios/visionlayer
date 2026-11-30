@@ -16,6 +16,7 @@ import {
   History,
   type LucideIcon,
   MoreHorizontal,
+  Search,
   Settings,
   Workflow,
 } from "lucide-react";
@@ -58,7 +59,10 @@ export const DRAWER_NAV: NavItem[] = [
 /** @deprecated use DRAWER_NAV — kept as alias for transitional imports. */
 export const DESKTOP_NAV = DRAWER_NAV;
 
-export type DevTool = NavItem & { hint: string; key: "video_lab" | "simulate" | "benchmarks" };
+export type DevTool = NavItem & {
+  hint: string;
+  key: "video_lab" | "simulate" | "benchmarks" | "semantic_lab";
+};
 
 export const DEV_TOOLS: DevTool[] = [
   {
@@ -67,6 +71,13 @@ export const DEV_TOOLS: DevTool[] = [
     label: "מעבדת וידאו",
     hint: "העלאת MP4 → זיהוי אמיתי → אזורים → חוקים → אירועים ומדדים",
     icon: FlaskConical,
+  },
+  {
+    key: "semantic_lab",
+    href: "/dev/semantic-lab",
+    label: "מעבדת חיפוש סמנטי",
+    hint: "אינדוקס וידאו מקומי + חיפוש בשפה טבעית (עברית/אנגלית)",
+    icon: Search,
   },
   {
     key: "simulate",
@@ -95,6 +106,7 @@ export function availableDevTools(hub: HubInfo | null | undefined): DevTool[] {
   const features = hub?.features ?? {};
   return DEV_TOOLS.filter((tool) => {
     if (tool.key === "simulate") return features.simulate_detections === true;
+    if (tool.key === "semantic_lab") return features.semantic_search === true;
     return features.video_lab === true;
   });
 }

@@ -25,6 +25,7 @@ from app.api.metric_definitions import router as metric_definitions_router
 from app.api.metrics import router as metrics_router
 from app.api.rules import router as rules_router
 from app.api.simulate import router as simulate_router
+from app.api.semantic import router as semantic_router
 from app.api.video_lab import router as video_lab_router
 from app.api.zones import router as zones_router
 from app.bus.event_bus import bus
@@ -123,6 +124,7 @@ def create_app() -> FastAPI:
     app.include_router(metric_definitions_router)
     app.include_router(simulate_router)
     app.include_router(video_lab_router)
+    app.include_router(semantic_router)
 
     @app.get("/")
     async def root() -> dict:

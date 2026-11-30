@@ -97,6 +97,10 @@ class Settings(BaseSettings):
         alias="VL_EVENT_MEDIA_RETENTION_DAYS",
     )
 
+    # Semantic search (optional). Mock embeddings used automatically when VL_ENV=test.
+    semantic_data_dir: str = Field(default="./data/semantic", alias="VL_SEMANTIC_DATA_DIR")
+    semantic_use_mock: bool = Field(default=False, alias="VL_SEMANTIC_USE_MOCK")
+
     def feature_flags(self) -> dict[str, bool]:
         flags = _load_feature_defaults()
         overrides: dict[str, bool | None] = {

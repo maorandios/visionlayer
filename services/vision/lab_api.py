@@ -36,6 +36,7 @@ def create_detector(
     conf_threshold: float | None = None,
     score_threshold: float | None = None,
     uniform_threshold: bool = False,
+    execution_provider: str | None = None,
 ):
     """Build detector: ONNX YOLOX when available, else scripted (tests/dev fallback)."""
     apply_opencv_thread_limit()
@@ -54,6 +55,8 @@ def create_detector(
                 kwargs["score_threshold"] = float(score_threshold)
             if uniform_threshold:
                 kwargs["uniform_threshold"] = True
+            if execution_provider is not None:
+                kwargs["execution_provider"] = str(execution_provider)
             return YoloxOnnxDetector(path, **kwargs)
         except Exception:
             pass

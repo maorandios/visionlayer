@@ -488,4 +488,101 @@ export const api = {
       );
     },
   },
+
+  semantic: {
+    status(token: string) {
+      return request<import("@/lib/types-semantic").SemanticStatus>("/api/v1/semantic/status", {}, token);
+    },
+    listIndexes(token: string) {
+      return request<import("@/lib/types-semantic").SemanticIndexAsset[]>(
+        "/api/v1/semantic/indexes",
+        {},
+        token,
+      );
+    },
+    startIndex(
+      token: string,
+      body: {
+        asset_ids: string[];
+        sample_interval_sec: number;
+        execution_provider: "auto" | "cuda" | "cpu";
+        index_mode?: "scene" | "object" | "hybrid";
+      },
+    ) {
+      return request<{ jobs: import("@/lib/types-semantic").SemanticIndexJob[] }>(
+        "/api/v1/semantic/index",
+        { method: "POST", body: JSON.stringify(body) },
+        token,
+      );
+    },
+    getJob(token: string, jobId: string) {
+      return request<import("@/lib/types-semantic").SemanticIndexJob>(
+        `/api/v1/semantic/jobs/${jobId}`,
+        {},
+        token,
+      );
+    },
+    cancelJob(token: string, jobId: string) {
+      return request<import("@/lib/types-semantic").SemanticIndexJob>(
+        `/api/v1/semantic/jobs/${jobId}/cancel`,
+        { method: "POST" },
+        token,
+      );
+    },
+    deleteIndex(token: string, assetId: string) {
+      return request<{ asset_id: string; vectors_removed: number }>(
+        `/api/v1/semantic/indexes/${assetId}`,
+        { method: "DELETE" },
+        token,
+      );
+    },
+    reindex(
+      token: string,
+      assetId: string,
+      body: {
+        sample_interval_sec?: number;
+        execution_provider?: "auto" | "cuda" | "cpu";
+        index_mode?: "scene" | "object" | "hybrid";
+      } = {},
+    ) {
+      return request<import("@/lib/types-semantic").SemanticIndexJob>(
+        `/api/v1/semantic/indexes/${assetId}/reindex`,
+        { method: "POST", body: JSON.stringify(body) },
+        token,
+      );
+    },
+    search(
+      token: string,
+      body: {
+        query: string;
+        asset_ids?: string[] | null;
+        limit?: number;
+        dedup_window_sec?: number;
+        search_mode?: "auto" | "object" | "scene";
+        class_filter?: string[] | null;
+        color_filter?: string | null;
+        include_weak?: boolean;
+      },
+    ) {
+      return request<import("@/lib/types-semantic").SemanticSearchResponse>(
+        "/api/v1/semantic/search",
+        { method: "POST", body: JSON.stringify(body) },
+        token,
+      );
+    },
+    async thumbnailBlob(token: string, thumbnailUrl: string) {
+      const res = await fetch(`${API_BASE}${thumbnailUrl}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw await parseError(res);
+      return res.blob();
+    },
+    warmup(token: string, execution_provider: "auto" | "cuda" | "cpu" = "auto") {
+      return request<Record<string, unknown>>(
+        `/api/v1/semantic/warmup?execution_provider=${execution_provider}`,
+        { method: "POST" },
+        token,
+      );
+    },
+  },
 };

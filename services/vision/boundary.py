@@ -227,6 +227,75 @@ def analyze_detections_batch(
     return list(detections)
 
 
+_frame_detector = None
+_frame_detector_key: tuple[Any, ...] | None = None
+
+
+def detect_objects_in_frame(
+    image_bgr: Any,
+    *,
+    execution_provider: str | None = "auto",
+    target_classes: Collection[str] | None = None,
+    model_path: Path | str | None = None,
+    prefer_onnx: bool = True,
+) -> list[dict[str, Any]]:
+    """Detect objects on a single BGR frame (original-resolution pixel xyxy).
+
+    Product-safe façade around the development YOLOX detector. Returns::
+
+        [{"class_name": str, "confidence": float, "bbox": [x1, y1, x2, y2]}, ...]
+    """
+    global _frame_detector, _frame_detector_key
+    from lab_api import create_detector
+
+    classes_key = tuple(sorted(str(c) for c in target_classes)) if target_classes else ()
+    key = (execution_provider or "auto", classes_key, str(model_path or ""), bool(prefer_onnx))
+    if _frame_detector is None or _frame_detector_key != key:
+        _frame_detector = create_detector(
+            prefer_onnx=prefer_onnx,
+            model_path=model_path,
+            target_classes=target_classes,
+            execution_provider=execution_provider,
+        )
+        _frame_detector_key = key
+    raw = _frame_detector.detect(image_bgr)
+    out: list[dict[str, Any]] = []
+    for d in raw:
+        bbox = getattr(d, "bbox", None)
+        if bbox is None or len(bbox) != 4:
+            continue
+        out.append(
+            {
+                "class_name": str(getattr(d, "class_name", "")),
+                "confidence": float(getattr(d, "confidence", 0.0)),
+                "bbox": [float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])],
+            }
+        )
+    return out
+
+
+def get_frame_detector_info() -> dict[str, Any]:
+    """Diagnostics for the cached per-frame detector (if loaded)."""
+    if _frame_detector is None:
+        return {"status": "not_loaded"}
+    info = getattr(_frame_detector, "provider_info", None)
+    if callable(info):
+        info = info()
+    if isinstance(info, dict):
+        return {"status": "loaded", **info}
+    return {
+        "status": "loaded",
+        "name": getattr(_frame_detector, "name", type(_frame_detector).__name__),
+        "supported_classes": list(getattr(_frame_detector, "supported_classes", ()) or ()),
+    }
+
+
+def reset_frame_detector() -> None:
+    global _frame_detector, _frame_detector_key
+    _frame_detector = None
+    _frame_detector_key = None
+
+
 __all__ = [
     "ALLOWED_SOURCES",
     "BACKEND_DEEPSTREAM_REPLAY",
@@ -240,9 +309,12 @@ __all__ = [
     "analyze_detections_batch",
     "analyze_uploaded_video",
     "build_detection",
+    "detect_objects_in_frame",
     "get_active_vision_backend",
+    "get_frame_detector_info",
     "get_vision_runtime_config",
     "probe_video",
+    "reset_frame_detector",
     "resolve_model_order",
     "validate_detection",
     "validate_detections",

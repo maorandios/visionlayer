@@ -42,6 +42,12 @@ describe("navigation model", () => {
       "benchmarks",
     ]);
     expect(availableDevTools(devHub).map((d) => d.key)).toEqual(["video_lab", "simulate", "benchmarks"]);
+    expect(
+      availableDevTools({
+        ...devHub,
+        features: { video_lab: true, semantic_search: true },
+      }).map((d) => d.key),
+    ).toEqual(["video_lab", "semantic_lab", "benchmarks"]);
   });
 
   it("active state: cameras home covers / and /cameras, more covers settings + dev", () => {

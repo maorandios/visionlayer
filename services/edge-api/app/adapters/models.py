@@ -387,3 +387,34 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+
+class SemanticIndexState(Base):
+    """Persistent per-asset semantic index status (survives process restart)."""
+
+    __tablename__ = "semantic_index_states"
+
+    asset_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("video_lab_assets.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="not_indexed")
+    sample_interval_sec: Mapped[float | None] = mapped_column(Float, nullable=True)
+    execution_provider: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    effective_provider: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    model_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    model_revision: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    index_config_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    indexed_frames: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    indexed_objects: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    index_mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    object_counts_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    has_scene_index: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    has_object_index: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_job_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_he: Mapped[str | None] = mapped_column(Text, nullable=True)
+    indexed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
