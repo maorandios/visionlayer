@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from app.api.event_broadcast import broadcast_event_created
 from app.api.event_broadcast import router as ws_router
 from app.api.event_serializers import event_to_payload
 from app.api.events import router as events_router
+from app.api.dev_runtime import router as dev_runtime_router
 from app.api.health import router as health_router
 from app.api.lines import router as lines_router
 from app.api.metric_definitions import router as metric_definitions_router
@@ -93,7 +95,52 @@ async def lifespan(app: FastAPI):
     async with session_factory() as session:
         await ensure_bootstrap(session)
 
+    # Index jobs that were running when the previous process stopped can never finish:
+    # mark them failed (status only - vectors and index-state rows are preserved).
+    try:
+        from sqlalchemy import update
+
+        from app.adapters.models import SemanticIndexState
+
+        async with session_factory() as session:
+            res = await session.execute(
+                update(SemanticIndexState)
+                .where(SemanticIndexState.status.in_(["indexing", "pending"]))
+                .values(
+                    status="failed",
+                    error_he="האינדוקס הופסק בכיבוי/הפעלה מחדש של השרת - הריצו אינדוקס מחדש.",
+                )
+            )
+            await session.commit()
+            if res.rowcount:
+                logging.getLogger(__name__).warning(
+                    "semantic_interrupted_jobs_marked_failed count=%s", res.rowcount
+                )
+    except Exception:
+        logging.getLogger(__name__).exception("semantic_interrupted_jobs_check_failed")
+
     yield
+
+    # Graceful shutdown — release Qdrant lock, embeddings, semantic trackers/jobs.
+    try:
+        from app.domain.semantic import indexer as semantic_indexer
+        from app.domain.semantic.detector_bridge import reset_detector, reset_tracker
+        from app.domain.semantic.embeddings import reset_embedding_provider
+        from app.domain.semantic.vector_store import reset_vector_store
+
+        for job in list(semantic_indexer.list_jobs(limit=200)):
+            if job.status in {"pending", "indexing"}:
+                semantic_indexer.cancel_job(job.id)
+        reset_tracker()
+        reset_detector()
+        reset_embedding_provider()
+        reset_vector_store()
+    except Exception:
+        pass
+    try:
+        await engine.dispose()
+    except Exception:
+        pass
 
 
 def create_app() -> FastAPI:
@@ -113,6 +160,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     app.include_router(health_router)
+    app.include_router(dev_runtime_router)
     app.include_router(ws_router)
     app.include_router(auth_router)
     app.include_router(cameras_router)

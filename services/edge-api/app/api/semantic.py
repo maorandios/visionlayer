@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import Any
@@ -19,11 +20,13 @@ from app.core.deps import CurrentUser, get_current_user
 from app.core.errors import AppError, NotFoundError
 from app.domain.semantic import (
     ALLOWED_INDEX_MODES,
+    ALLOWED_INDEX_POLICIES,
     ALLOWED_RESULT_LIMITS,
     ALLOWED_SAMPLE_INTERVALS_SEC,
     ALLOWED_SEARCH_MODES,
     DEFAULT_DEDUP_WINDOW_SEC,
     DEFAULT_INDEX_MODE,
+    DEFAULT_INDEX_POLICY,
     DEFAULT_RESULT_LIMIT,
     DEFAULT_SAMPLE_INTERVAL_SEC,
     DEFAULT_SEARCH_MODE,
@@ -35,8 +38,11 @@ from app.domain.semantic import indexer as semantic_indexer
 from app.domain.semantic.embeddings import get_embedding_provider, reset_embedding_provider
 from app.domain.semantic.paths import semantic_root
 from app.domain.semantic.query_parser import SUPPORTED_OBJECT_CLASSES, parse_query
+from app.domain.semantic.resource_guards import guard_status
 from app.domain.semantic.search_service import SemanticSearchService, normalize_limit
-from app.domain.semantic.vector_store import get_vector_store
+from app.domain.semantic.storage_diagnostics import build_storage_report, retention_dry_run
+from app.domain.semantic.vector_diagnostics import vector_db_status
+from app.domain.semantic.vector_store import VectorStoreUnavailable, get_vector_store
 from app.domain.video_lab import service as video_lab
 
 logger = logging.getLogger(__name__)
@@ -62,12 +68,14 @@ class IndexRequest(BaseModel):
     sample_interval_sec: float = DEFAULT_SAMPLE_INTERVAL_SEC
     execution_provider: str = "auto"
     index_mode: str = DEFAULT_INDEX_MODE
+    index_policy: str = DEFAULT_INDEX_POLICY
 
 
 class ReindexRequest(BaseModel):
     sample_interval_sec: float = DEFAULT_SAMPLE_INTERVAL_SEC
     execution_provider: str = "auto"
     index_mode: str = DEFAULT_INDEX_MODE
+    index_policy: str = DEFAULT_INDEX_POLICY
 
 
 class SearchRequest(BaseModel):
@@ -118,13 +126,50 @@ async def _persist_state(db: AsyncSession, job: semantic_indexer.IndexJobState) 
     await db.commit()
 
 
+_VECTOR_DB_DOWN_HE = (
+    "מסד הווקטורים (Qdrant Server) אינו זמין. הפעילו אותו "
+    "(docker compose -f infra/docker/docker-compose.qdrant.yml up -d, או dev_edge_start.ps1) ונסו שוב."
+)
+
+
+def _vector_db_unavailable(exc: Exception) -> AppError:
+    """Actionable 503 for semantic endpoints when the vector database cannot be reached."""
+    return AppError(
+        _VECTOR_DB_DOWN_HE,
+        code="vector_db_unavailable",
+        status_code=503,
+        details={"reason": str(exc)[:300]},
+    )
+
+
+def _status_counts_sync(asset_ids: list[str], hinted: set[str]) -> dict[str, Any]:
+    """Blocking vector counts for /status (runs in a worker thread)."""
+    out: dict[str, Any] = {
+        "frames": 0,
+        "objects": 0,
+        "indexed_videos": len(hinted & set(asset_ids)),
+        "error": None,
+    }
+    try:
+        store = get_vector_store()
+        out["frames"] = store.count_frames()
+        out["objects"] = store.count_objects()
+        for aid in asset_ids:
+            if aid in hinted:
+                continue
+            if store.count_frames(asset_id=aid) > 0 or store.count_objects(asset_id=aid) > 0:
+                out["indexed_videos"] += 1
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+    return out
+
+
 @router.get("/status")
 async def semantic_status(
     _user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     _require_semantic()
-    store = get_vector_store()
     mock = _use_mock()
     provider_info: dict[str, Any]
     try:
@@ -148,12 +193,49 @@ async def semantic_status(
         await db.execute(select(SemanticIndexState))
     ).scalars().all()
     by_asset = {s.asset_id: s for s in states}
-    indexed_videos = sum(
-        1
+
+    hinted = {
+        a.id
         for a in assets
-        if (by_asset.get(a.id) and (by_asset[a.id].indexed_frames > 0 or getattr(by_asset[a.id], "indexed_objects", 0) > 0))
-        or store.count_frames(asset_id=a.id) > 0
-        or store.count_objects(asset_id=a.id) > 0
+        if by_asset.get(a.id)
+        and (
+            by_asset[a.id].indexed_frames > 0
+            or getattr(by_asset[a.id], "indexed_objects", 0) > 0
+        )
+    }
+    # Qdrant calls are blocking network I/O - keep them off the event loop.
+    vdb = await asyncio.to_thread(vector_db_status)
+    if vdb.get("connected"):
+        counts = await asyncio.to_thread(_status_counts_sync, [a.id for a in assets], hinted)
+    else:
+        # Vector DB down: report counts as unavailable (null), never as a fabricated 0, and do not
+        # spend retry budgets on calls that cannot succeed.
+        counts = {
+            "frames": None,
+            "objects": None,
+            "indexed_videos": None,
+            "error": vdb.get("last_error") or "vector_db_unavailable",
+        }
+    store_error = counts["error"] or (None if vdb.get("connected") else vdb.get("last_error"))
+    indexed_videos = counts["indexed_videos"]
+    storage_report = await asyncio.to_thread(build_storage_report)
+    vdb_storage = vdb.get("storage") or {}
+    if vdb.get("mode") == "server":
+        vector_bytes = vdb_storage.get("total_bytes") if vdb_storage.get("available") else None
+        collection_bytes = vdb_storage.get("per_collection_bytes") or {}
+    else:
+        try:
+            local_store = get_vector_store()
+            vector_bytes = await asyncio.to_thread(local_store.storage_size_bytes)
+            collection_bytes = await asyncio.to_thread(local_store.collection_storage_bytes)
+        except Exception:  # noqa: BLE001 - embedded store locked/unavailable
+            vector_bytes, collection_bytes = None, {}
+    reclaim_note = (
+        "ב-Qdrant Server מחיקת נקודות אינה משחררת דיסק מיידית (דחיסה ברקע); "
+        "מחיקת collection שלמה משחררת מקום."
+        if vdb.get("mode") == "server"
+        else "מחיקת נקודות ב-Qdrant Local אינה מצמצמת מיד את קבצי SQLite; "
+        "לשחרור דיסק יש לבצע rebuild/compaction מבודד או מעבר ל-Qdrant Server."
     )
     return {
         "feature_enabled": True,
@@ -163,14 +245,25 @@ async def semantic_status(
         "allowed_sample_intervals_sec": list(ALLOWED_SAMPLE_INTERVALS_SEC),
         "allowed_result_limits": list(ALLOWED_RESULT_LIMITS),
         "allowed_index_modes": list(ALLOWED_INDEX_MODES),
+        "allowed_index_policies": list(ALLOWED_INDEX_POLICIES),
+        "default_index_policy": DEFAULT_INDEX_POLICY,
         "allowed_search_modes": list(ALLOWED_SEARCH_MODES),
         "supported_object_classes": sorted(SUPPORTED_OBJECT_CLASSES),
-        "vector_storage_bytes": store.storage_size_bytes(),
-        "indexed_frame_count": store.count_frames(),
-        "indexed_object_count": store.count_objects(),
+        # Local: bytes on disk. Server: logical data bytes from Server telemetry, or null if unavailable.
+        "vector_storage_bytes": vector_bytes,
+        "vector_storage_source": (vdb_storage.get("source") if vdb_storage else None)
+        or ("local_directory_scan" if vdb.get("mode") == "local" else None),
+        "collection_storage_bytes": collection_bytes,
+        "storage": storage_report,
+        "vector_db": vdb,
+        "resource_guards": guard_status(),
+        "indexed_frame_count": counts["frames"],
+        "indexed_object_count": counts["objects"],
         "indexed_video_count": indexed_videos,
         "asset_count": len(assets),
         "semantic_data_dir": str(semantic_root()),
+        "vector_store_error": store_error,
+        "qdrant_reclaim_note_he": reclaim_note,
     }
 
 
@@ -185,20 +278,43 @@ async def list_indexes(
         s.asset_id: s
         for s in (await db.execute(select(SemanticIndexState))).scalars().all()
     }
-    store = get_vector_store()
+    def _gather_live(asset_ids: list[str]) -> dict[str, dict[str, Any]]:
+        # Blocking Qdrant round-trips: run in a worker thread, never on the event loop.
+        store = get_vector_store()
+        res: dict[str, dict[str, Any]] = {}
+        for aid in asset_ids:
+            live_ = semantic_indexer.index_status_for_asset(aid)
+            frames_ = int(live_.get("indexed_frames") or store.count_frames(asset_id=aid))
+            objects_ = int(live_.get("indexed_objects") or store.count_objects(asset_id=aid))
+            res[aid] = {"live": live_, "frames": frames_, "objects": objects_}
+        return res
+
+    try:
+        gathered = await asyncio.to_thread(_gather_live, [a.id for a in assets])
+    except VectorStoreUnavailable as exc:
+        raise _vector_db_unavailable(exc) from exc
     out: list[dict[str, Any]] = []
     for a in assets:
-        live = semantic_indexer.index_status_for_asset(a.id)
+        g = gathered[a.id]
+        live = g["live"]
         row = states.get(a.id)
-        frames = int(live.get("indexed_frames") or store.count_frames(asset_id=a.id))
-        objects = int(live.get("indexed_objects") or store.count_objects(asset_id=a.id))
-        status = live["status"]
-        if status == "not_indexed" and (frames > 0 or objects > 0):
-            status = "completed"
+        frames = g["frames"]
+        objects = g["objects"]
+        # Terminal outcome of the most recent job: in-memory job first (immediate), else the persisted
+        # row (survives restarts; startup marks interrupted jobs as failed).
+        job_d = live.get("job") or None
+        last_outcome = (job_d or {}).get("status") if job_d else None
+        if last_outcome not in ("failed", "cancelled", "completed"):
+            last_outcome = row.status if row is not None and row.status in ("failed", "cancelled") else None
+        status, partial_reason = semantic_indexer.resolve_index_status(
+            live["status"], frames=frames, objects=objects, last_outcome=last_outcome
+        )
         out.append(
             {
                 **video_lab.asset_to_dict(a),
                 "index_status": status,
+                "partial_reason": partial_reason,
+                "last_job_error_he": (job_d or {}).get("error_he") if job_d else (row.error_he if row else None),
                 "indexed_frames": frames,
                 "indexed_objects": objects,
                 "has_scene_index": bool(live.get("has_scene_index")),
@@ -234,6 +350,18 @@ async def start_indexing(
     mode = (body.index_mode or DEFAULT_INDEX_MODE).strip().lower()
     if mode not in ALLOWED_INDEX_MODES:
         raise AppError("מצב אינדוקס לא חוקי", code="invalid_index_mode", status_code=400)
+    policy = (body.index_policy or DEFAULT_INDEX_POLICY).strip().lower()
+    if policy not in ALLOWED_INDEX_POLICIES:
+        raise AppError("מדיניות אינדוקס לא חוקית", code="invalid_index_policy", status_code=400)
+
+    # Refuse up front (actionable 503) instead of accepting a job that is certain to fail.
+    # No fallback to another database: the job is simply not started.
+    try:
+        probe = await asyncio.to_thread(lambda: get_vector_store().ping())
+    except Exception as exc:  # noqa: BLE001 - configuration / locked embedded store
+        raise _vector_db_unavailable(exc) from exc
+    if not probe["ok"]:
+        raise _vector_db_unavailable(RuntimeError(probe.get("error") or "unreachable"))
 
     jobs = []
     for asset_id in body.asset_ids:
@@ -270,6 +398,7 @@ async def start_indexing(
             sample_interval_sec=body.sample_interval_sec,
             execution_provider=ep,
             index_mode=mode,
+            index_policy=policy,
             mock=_use_mock(),
             on_complete=on_complete,
         )
@@ -324,7 +453,10 @@ async def delete_index(
     asset = await video_lab.get_asset(db, asset_id)
     if asset is None:
         raise NotFoundError("asset")
-    result = semantic_indexer.delete_asset_index(asset_id)
+    try:
+        result = await asyncio.to_thread(semantic_indexer.delete_asset_index, asset_id)
+    except VectorStoreUnavailable as exc:
+        raise _vector_db_unavailable(exc) from exc
     row = await db.get(SemanticIndexState, asset_id)
     if row is not None:
         row.status = "not_indexed"
@@ -349,8 +481,19 @@ async def reindex(
         sample_interval_sec=opts.sample_interval_sec,
         execution_provider=opts.execution_provider,
         index_mode=opts.index_mode,
+        index_policy=opts.index_policy,
     )
     return await start_indexing(req, _user, db)
+
+
+@router.get("/storage/retention-dry-run")
+async def retention_preview(
+    older_than_days: int | None = Query(default=None, ge=1, le=3650),
+    _user: CurrentUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Report-only retention preview — does not delete data."""
+    _require_semantic()
+    return await asyncio.to_thread(retention_dry_run, older_than_days=older_than_days)
 
 
 @router.post("/search")
@@ -373,19 +516,25 @@ async def search(
         mock=_use_mock(),
     )
     try:
-        outcome = service.search(
-            query=body.query,
-            asset_ids=body.asset_ids,
-            limit=limit,
-            dedup_window_sec=body.dedup_window_sec,
-            search_mode=mode,
-            class_filter=body.class_filter,
-            color_filter=body.color_filter,
-            include_weak=body.include_weak,
+        # Embedding + Qdrant I/O are blocking: run in a worker thread so the API stays responsive.
+        outcome = await asyncio.to_thread(
+            lambda: service.search(
+                query=body.query,
+                asset_ids=body.asset_ids,
+                limit=limit,
+                dedup_window_sec=body.dedup_window_sec,
+                search_mode=mode,
+                class_filter=body.class_filter,
+                color_filter=body.color_filter,
+                include_weak=body.include_weak,
+            )
         )
     except ValueError as exc:
         code = str(exc)
         raise AppError("שאילתה לא חוקית", code=code, status_code=400) from exc
+    except VectorStoreUnavailable as exc:
+        logger.warning("semantic_search_vector_db_unavailable: %s", exc)
+        raise _vector_db_unavailable(exc) from exc
     except Exception as exc:
         logger.exception("semantic_search_failed")
         raise AppError(f"חיפוש נכשל: {exc}", code="search_failed", status_code=500) from exc

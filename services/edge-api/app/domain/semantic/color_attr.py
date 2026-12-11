@@ -125,16 +125,41 @@ def score_semantic_colors(
     crop_embedding: np.ndarray,
     object_class: str,
 ) -> dict[str, float]:
-    """Compare crop embedding to controlled 'a {color} {class}' prompts."""
+    """Compare crop embedding to controlled 'a {color} {class}' prompts.
+
+    Prompt text embeddings are cached (bounded) by model/revision/template/class.
+    """
+    from app.domain.semantic.color_cache import (
+        get_cached_prompt_vectors,
+        put_prompt_vectors,
+        resolve_model_meta,
+    )
+
     prompts = semantic_color_prompts(object_class)
-    texts = list(prompts.values())
-    keys = list(prompts.keys())
-    tvecs = provider.embed_texts(texts)
+    model_id, revision, dim = resolve_model_meta(provider)
+    cached = get_cached_prompt_vectors(
+        model_id=model_id,
+        model_revision=revision,
+        object_class=object_class,
+        prompts=prompts,
+        dim=dim,
+    )
+    if cached is None:
+        texts = list(prompts.values())
+        tvecs = provider.embed_texts(texts)
+        put_prompt_vectors(
+            model_id=model_id,
+            model_revision=revision,
+            object_class=object_class,
+            prompts=prompts,
+            vectors=tvecs,
+        )
+        cached = {k: np.asarray(tvecs[i], dtype=np.float32) for i, k in enumerate(prompts.keys())}
     # crop_embedding is L2-normalized; text vectors too → cosine = dot
     q = crop_embedding.astype(np.float32).reshape(-1)
     out: dict[str, float] = {}
-    for i, key in enumerate(keys):
-        out[key] = float(np.dot(q, tvecs[i].astype(np.float32)))
+    for key, vec in cached.items():
+        out[key] = float(np.dot(q, vec.astype(np.float32).reshape(-1)))
     return out
 
 
@@ -142,14 +167,24 @@ def decide_color(
     *,
     requested: str | None,
     object_class: str,
-    crop_bgr: np.ndarray,
+    crop_bgr: np.ndarray | None = None,
     crop_embedding: np.ndarray | None = None,
     provider: Any | None = None,
     semantic_margin: float = 0.015,
     hsv_min_score: float = 0.18,
+    hsv_scores: dict[str, float] | None = None,
 ) -> ColorDecision:
-    """Combined HSV + semantic attribute decision for vehicle-like classes."""
-    hsv = analyze_crop_color_hsv(crop_bgr)
+    """Combined HSV + semantic attribute decision for vehicle-like classes.
+
+    Prefer indexed ``hsv_scores`` / indexed ``crop_embedding`` when available so
+    search does not re-embed crops or recompute HSV from disk thumbnails.
+    """
+    if hsv_scores is not None:
+        hsv = {str(k): float(v) for k, v in hsv_scores.items()}
+    elif crop_bgr is not None:
+        hsv = analyze_crop_color_hsv(crop_bgr)
+    else:
+        hsv = {c: 0.0 for c in SUPPORTED_COLORS}
     sem: dict[str, float] = {}
     if provider is not None and crop_embedding is not None and object_class in VEHICLE_CLASSES | {"person"}:
         try:

@@ -8,7 +8,7 @@ from __future__ import annotations
 import time
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable  # Any used by FrameAnalysisSink image_bgr
 
 from detection_contract import ALLOWED_SOURCES, build_detection
 from detectors.base import ObjectDetector
@@ -22,6 +22,8 @@ from trackers.config import DEFAULT_TRACKER_CONFIG, TrackerConfig
 
 DetectionSink = Callable[[dict[str, Any]], None]
 ProgressSink = Callable[[int, int, str], None]
+# (frame_index, timestamp_sec, width, height, image_bgr, detections_for_frame) -> None
+FrameAnalysisSink = Callable[[int, float, int, int, Any, list[dict[str, Any]]], None]
 
 
 @dataclass
@@ -95,8 +97,10 @@ def analyze_video(
     source_label: str = "development_video",
     on_detection: DetectionSink | None = None,
     on_progress: ProgressSink | None = None,
+    on_frame_analysis: FrameAnalysisSink | None = None,
     frame_stride: int | None = None,
     tracker_config: TrackerConfig | None = None,
+    shared_counters: Any | None = None,
 ) -> AnalysisResult:
     """Process an entire video as fast as practical while preserving video timestamps."""
     runtime = get_vision_runtime_config()
@@ -139,12 +143,16 @@ def analyze_video(
     wall_start = time.perf_counter()
     for packet in source.frames():
         frames_read += 1
+        if shared_counters is not None:
+            shared_counters.frames_decoded += 1
         if stride > 1 and packet.frame_index % stride != 0:
             continue
         t0 = time.perf_counter()
         raw = detector.detect(packet.image_bgr)
         infer_ms_total += (time.perf_counter() - t0) * 1000.0
         frames_analyzed += 1
+        if shared_counters is not None:
+            shared_counters.yolox_inferences += 1
         tracked = tracker.update(
             raw,
             frame_size=(int(packet.width), int(packet.height)),
@@ -152,6 +160,7 @@ def analyze_video(
         )
 
         frame_boxes: list[dict[str, Any]] = []
+        frame_dets: list[dict[str, Any]] = []
         for tr in tracked:
             track_ids.add(tr.track_id)
             class_counter[tr.class_name] += 1
@@ -174,6 +183,7 @@ def analyze_video(
             )
             detections.append(det)
             gallery_obs.append(dict(det))
+            frame_dets.append(dict(det))
             if on_detection is not None:
                 on_detection(det)
             bbox_list = [float(x) for x in tr.bbox]
@@ -208,6 +218,15 @@ def analyze_video(
                     track_id=int(tr.track_id),
                     bbox=[float(x) for x in tr.bbox],
                 )
+        if on_frame_analysis is not None:
+            on_frame_analysis(
+                int(packet.frame_index),
+                float(packet.timestamp_sec),
+                int(packet.width),
+                int(packet.height),
+                packet.image_bgr,
+                frame_dets,
+            )
         overlays.append(
             OverlayFrame(
                 frame_index=packet.frame_index,

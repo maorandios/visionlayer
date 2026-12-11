@@ -1,0 +1,32 @@
+# ISOLATED Qdrant Server for benchmarks and destructive lifecycle tests (NOT operational).
+#
+#   - separate container (visionlayer-qdrant-eval), port 127.0.0.1:6335, separate volume
+#   - reuses the Phase 2.4/2.5 benchmark volume `docker_visionlayer-qdrant-eval`
+#     (benchmark collections vl_server_* stay there; never copied to the operational DB)
+#   - run only when needed:  it is NOT started by the dev scripts (saves RAM)
+#
+#   docker compose -f infra/docker/docker-compose.qdrant-eval.yml up -d
+#   docker compose -f infra/docker/docker-compose.qdrant-eval.yml down      # keep volume
+#   Point tests at it with:  VL_QDRANT_URL=http://127.0.0.1:6335
+
+name: visionlayer-qdrant-eval
+
+services:
+  qdrant-eval:
+    image: qdrant/qdrant:v1.13.2
+    container_name: visionlayer-qdrant-eval
+    ports:
+      - "127.0.0.1:6335:6333"
+    volumes:
+      - visionlayer-qdrant-eval:/qdrant/storage
+    environment:
+      QDRANT__SERVICE__HTTP_PORT: "6333"
+      QDRANT__TELEMETRY_DISABLED: "true"
+    restart: "no"
+    mem_limit: ${VL_QDRANT_EVAL_MEM_LIMIT:-1g}
+    cpus: "1.0"
+
+volumes:
+  visionlayer-qdrant-eval:
+    name: docker_visionlayer-qdrant-eval
+    external: true

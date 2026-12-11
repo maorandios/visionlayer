@@ -33,7 +33,11 @@ export type SemanticIndexAsset = {
   height: number;
   fps: number;
   camera_id: string;
+  /** not_indexed | pending | indexing | completed | partial | failed | cancelled | stale */
   index_status: string;
+  /** Set when index_status === "partial": the job ended "failed" or "cancelled" with vectors kept. */
+  partial_reason?: "failed" | "cancelled" | null;
+  last_job_error_he?: string | null;
   indexed_frames: number;
   indexed_objects?: number;
   has_scene_index?: boolean;
@@ -57,12 +61,42 @@ export type SemanticStatus = {
   allowed_index_modes?: string[];
   allowed_search_modes?: string[];
   supported_object_classes?: string[];
-  vector_storage_bytes: number;
-  indexed_frame_count: number;
-  indexed_object_count?: number;
-  indexed_video_count: number;
+  /** Local: bytes on disk. Server: logical data bytes from Qdrant telemetry, or null when unavailable. */
+  vector_storage_bytes: number | null;
+  vector_storage_source?: string | null;
+  /** null when the vector database is unreachable (unavailable, not zero). */
+  indexed_frame_count: number | null;
+  indexed_object_count?: number | null;
+  indexed_video_count: number | null;
   asset_count: number;
   semantic_data_dir: string;
+  vector_store_error?: string | null;
+  vector_db?: SemanticVectorDb;
+};
+
+export type SemanticVectorDb = {
+  mode: "server" | "local" | "invalid" | string;
+  connected: boolean;
+  connection_latency_ms: number | null;
+  last_error: string | null;
+  message_he?: string;
+  server_version?: string | null;
+  scene_vectors: number | null;
+  object_vectors: number | null;
+  config?: {
+    url?: string | null;
+    local_path?: string | null;
+    config_source?: string;
+    api_key_configured?: boolean;
+  };
+  collections?: { names: string[] };
+  storage?: {
+    source?: string;
+    kind?: string;
+    available?: boolean;
+    total_bytes?: number | null;
+    note?: string;
+  } | null;
 };
 
 export type SemanticSearchHit = {

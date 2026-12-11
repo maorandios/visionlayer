@@ -38,6 +38,13 @@ export type SimulationSession = {
   inspector_tail: unknown[];
   started_at: number | null;
   finished_at: number | null;
+  enable_semantic_shared?: boolean;
+  semantic_index_policy?: string;
+  semantic_stored_scenes?: number;
+  semantic_stored_objects?: number;
+  semantic_coverage_gaps?: number;
+  pipeline_counters?: Record<string, number>;
+  simulation_note_he?: string | null;
 };
 
 export type VideoLabAsset = {

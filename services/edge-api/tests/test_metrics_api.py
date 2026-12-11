@@ -52,8 +52,20 @@ async def test_metrics_persist_from_pipeline_without_rules(client: AsyncClient, 
         for tid in (1, 2, 3):
             r = await client.post("/api/v1/simulate/detection", headers=auth_headers, json=_det("car", tid, base + ts, inside=True))
             assert r.status_code == 200
-    # … then car 1 leaves after 8 seconds inside
-    r = await client.post("/api/v1/simulate/detection", headers=auth_headers, json=_det("car", 1, base + 8.0, inside=False))
+    # … then car 1 leaves after 8 seconds inside.
+    # Product behavior: exit_hysteresis_sec (~0.45s) requires sustained outside —
+    # first outside starts the timer; a later outside confirms the physical exit.
+    r = await client.post(
+        "/api/v1/simulate/detection",
+        headers=auth_headers,
+        json=_det("car", 1, base + 8.0, inside=False),
+    )
+    assert r.status_code == 200
+    r = await client.post(
+        "/api/v1/simulate/detection",
+        headers=auth_headers,
+        json=_det("car", 1, base + 8.6, inside=False),
+    )
     assert r.status_code == 200
 
     s = await client.get("/api/v1/metrics/summary", headers=auth_headers)

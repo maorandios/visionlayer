@@ -642,6 +642,11 @@ async def start_asset_simulation(
             logger.exception("simulation_job_finalize_failed job=%s", job_id)
 
     try:
+        # Prefer true shared pipeline (one decode + one YOLOX) when requested.
+        enable_shared = bool(
+            body.get("enable_semantic_shared")
+            or body.get("enable_semantic_index")
+        )
         session = await sim.start_simulation(
             asset=asset,
             job_id=job_id,
@@ -654,6 +659,9 @@ async def start_asset_simulation(
             frame_stride=int(body.get("frame_stride") or 1),
             test_start_datetime=body.get("test_start_datetime"),
             prefer_onnx=True,
+            enable_semantic_shared=enable_shared,
+            semantic_index_policy=str(body.get("semantic_index_policy") or "efficient"),
+            semantic_sample_interval_sec=float(body.get("semantic_sample_interval_sec") or 1.0),
         )
     except Exception:
         analysis_lock.release(job_id)

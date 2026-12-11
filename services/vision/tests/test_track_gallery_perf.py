@@ -178,6 +178,7 @@ def test_onnx_runtime_receives_configured_threads(monkeypatch: pytest.MonkeyPatc
         def __init__(self, path, sess_options=None, providers=None):
             captured["intra"] = sess_options.intra_op_num_threads
             captured["inter"] = sess_options.inter_op_num_threads
+            self._providers = list(providers or ["CPUExecutionProvider"])
 
         def get_inputs(self):
             inp = MagicMock()
@@ -185,10 +186,14 @@ def test_onnx_runtime_receives_configured_threads(monkeypatch: pytest.MonkeyPatc
             inp.name = "images"
             return [inp]
 
+        def get_providers(self):
+            return list(self._providers)
+
     fake_ort = MagicMock()
     fake_ort.SessionOptions = FakeOpts
     fake_ort.GraphOptimizationLevel.ORT_ENABLE_ALL = 99
     fake_ort.InferenceSession = FakeSession
+    fake_ort.get_available_providers.return_value = ["CPUExecutionProvider"]
 
     model = Path(__file__).resolve().parents[3] / "data" / "models" / "yolox_s.onnx"
     if not model.is_file():
@@ -208,6 +213,9 @@ def test_onnx_runtime_receives_configured_threads(monkeypatch: pytest.MonkeyPatc
         det._with_p6 = False
         det._class_filter = frozenset({"person"})
         det._session = None
+        # Match YoloxOnnxDetector.__init__ — required by _load() provider resolution.
+        det._execution_provider = None
+        det._provider_info = None
         det._load()
         assert captured["intra"] == 3
         assert captured["inter"] == 2

@@ -100,11 +100,36 @@ def dedupe_adjacent(
     return kept
 
 
+def _bbox_iou(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+) -> float:
+    ax1, ay1, ax2, ay2 = a
+    bx1, by1, bx2, by2 = b
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    aa = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    bb = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    return float(inter / (aa + bb - inter + 1e-9))
+
+
 def dedupe_adjacent_objects(
     hits: Sequence[ObjectVectorRecord],
     *,
     window_sec: float = DEFAULT_DEDUP_WINDOW_SEC,
+    iou_threshold: float = 0.5,
 ) -> list[ObjectVectorRecord]:
+    """Collapse near-duplicate observations of the *same* object.
+
+    Distinct same-class objects in the same/nearby frames are kept when:
+    - track_id differs (when present), or
+    - bbox IoU is below ``iou_threshold``.
+    Legacy class+time-only collapse is intentionally not used.
+    """
+    from app.domain.semantic import DEFAULT_OBJECT_DEDUP_IOU
+
+    iou_thr = float(iou_threshold if iou_threshold is not None else DEFAULT_OBJECT_DEDUP_IOU)
     window_ms = int(max(0.0, window_sec) * 1000.0)
     if window_ms <= 0:
         return list(hits)
@@ -116,9 +141,25 @@ def dedupe_adjacent_objects(
                 continue
             if k.class_name != hit.class_name:
                 continue
-            if abs(k.timestamp_ms - hit.timestamp_ms) <= window_ms:
+            if abs(k.timestamp_ms - hit.timestamp_ms) > window_ms:
+                continue
+            # Same video-local track → duplicate observation
+            if (
+                hit.track_id is not None
+                and k.track_id is not None
+                and hit.track_id == k.track_id
+            ):
                 conflict = True
                 break
+            # Same frame index with high overlap → same physical object
+            if hit.frame_index == k.frame_index and _bbox_iou(hit.bbox_xyxy, k.bbox_xyxy) >= iou_thr:
+                conflict = True
+                break
+            # Adjacent time, high IoU, and no conflicting distinct track ids
+            if _bbox_iou(hit.bbox_xyxy, k.bbox_xyxy) >= iou_thr:
+                if hit.track_id is None or k.track_id is None or hit.track_id == k.track_id:
+                    conflict = True
+                    break
         if not conflict:
             kept.append(hit)
     return kept
@@ -352,13 +393,18 @@ class SemanticSearchService:
         except Exception:
             pass
 
-        # Hard class filter — trees/people never eligible for car queries
+        # Hard class filter — trees/people never eligible for car queries.
+        # Over-fetch when color filtering may reject candidates.
+        base_limit = max(top_k * max(1, fetch_multiplier), top_k * 3)
+        fetch_limit = base_limit * (3 if parsed.color else 1)
+        need_vectors = bool(parsed.color) and not self._mock
         raw = self._store.search_objects(
             collection=coll,
             query_vector=qvec,
-            limit=max(top_k * max(1, fetch_multiplier), top_k * 3),
+            limit=fetch_limit,
             asset_ids=list(asset_ids) if asset_ids else None,
             class_names=classes,
+            with_vectors=need_vectors,
         )
         if not raw:
             return SearchOutcome(
@@ -370,18 +416,31 @@ class SemanticSearchService:
                 empty_message_he="לא נמצאו תוצאות מתאימות לחיפוש.",
             )
 
-        deduped = dedupe_adjacent_objects(raw, window_sec=dedup_window_sec)
+        # Attribute validation BEFORE temporal dedupe so distinct same-class
+        # objects are scored; then dedupe near-duplicates of the same object.
         accepted: list[SemanticSearchHit] = []
         weak: list[SemanticSearchHit] = []
         rejected = 0
+        pre_dedupe_hits: list[tuple[ObjectVectorRecord, dict[str, Any] | None]] = []
 
-        for h in deduped:
+        for h in raw:
             score = float(h.score or 0.0)
+            if score < OBJECT_ACCEPT_MIN_SCORE:
+                rejected += 1
+                continue
             color_dec = None
             if parsed.color and not self._mock:
-                crop = self._load_crop_bgr(h)
-                emb = None
-                if crop is not None:
+                payload = h.payload or {}
+                hsv_scores = payload.get("color_hsv")
+                if not isinstance(hsv_scores, dict):
+                    hsv_scores = None
+                emb = h.vector
+                crop = None
+                # Indexed embedding preferred; crop load only if HSV missing.
+                if hsv_scores is None:
+                    crop = self._load_crop_bgr(h)
+                if emb is None and crop is not None:
+                    # Legacy index without retrieved vectors — last resort.
                     try:
                         emb = provider.embed_images([crop])[0]
                     except Exception:
@@ -389,9 +448,10 @@ class SemanticSearchService:
                 color_dec = decide_color(
                     requested=parsed.color,
                     object_class=h.class_name,
-                    crop_bgr=crop if crop is not None else np.zeros((32, 32, 3), dtype=np.uint8),
+                    crop_bgr=crop,
                     crop_embedding=emb,
                     provider=provider,
+                    hsv_scores=hsv_scores,
                 )
                 if not color_dec.accepted:
                     rejected += 1
@@ -406,18 +466,20 @@ class SemanticSearchService:
                             )
                         )
                     continue
+            pre_dedupe_hits.append((h, color_dec.to_dict() if color_dec else None))
 
-            if score < OBJECT_ACCEPT_MIN_SCORE:
-                rejected += 1
-                continue
-
+        # Dedupe on surviving candidates (IoU / track aware).
+        surviving = [h for h, _ in pre_dedupe_hits]
+        color_by_id = {h.point_id: cd for h, cd in pre_dedupe_hits}
+        deduped = dedupe_adjacent_objects(surviving, window_sec=dedup_window_sec)
+        for h in deduped:
             accepted.append(
                 self._object_hit(
                     h,
                     rank=0,
                     decision="accepted",
                     reason=None,
-                    color_dec=color_dec.to_dict() if color_dec else None,
+                    color_dec=color_by_id.get(h.point_id),
                 )
             )
 

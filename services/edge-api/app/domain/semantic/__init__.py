@@ -20,9 +20,23 @@ DEFAULT_RESULT_LIMIT = 20
 DEFAULT_DEDUP_WINDOW_SEC = 2.0
 ALLOWED_INDEX_MODES = ("scene", "object", "hybrid")
 DEFAULT_INDEX_MODE = "hybrid"
+# baseline = Phase 2.1 every-sample embed; efficient = track-aware + quality gates
+ALLOWED_INDEX_POLICIES = ("baseline", "efficient")
+# Product default remains baseline. Efficient is an experimental selectable policy
+# (Phase 2.5 measured ~864→446 vectors on the small authorized corpus — not a
+# production-wide accuracy claim).
+DEFAULT_INDEX_POLICY = "baseline"
+EXPERIMENTAL_INDEX_POLICIES = ("efficient",)
 ALLOWED_SEARCH_MODES = ("auto", "object", "scene")
 DEFAULT_SEARCH_MODE = "auto"
 # Soft acceptance floors (calibrated on local eval — not probabilities).
 SCENE_ACCEPT_MIN_SCORE = 0.08
 OBJECT_ACCEPT_MIN_SCORE = 0.02
 DEFAULT_CROP_PAD_RATIO = 0.08
+# Object search dedupe: same track / high IoU within window collapses; distinct boxes kept.
+DEFAULT_OBJECT_DEDUP_IOU = 0.5
+# Track-aware indexing defaults (efficient policy).
+DEFAULT_TRACK_REFRESH_SEC = 5.0
+DEFAULT_MIN_OBJECT_CONF = 0.45
+DEFAULT_MIN_CROP_AREA_PX = 32 * 32
+COLOR_HSV_PAYLOAD_VERSION = "hsv-v1"

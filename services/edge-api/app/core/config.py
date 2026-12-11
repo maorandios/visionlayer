@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "VisionLayer Edge API"
-    app_version: str = "0.1.0"
+    app_version: str = "0.2.4"
     environment: str = Field(default="development", alias="VL_ENV")
     debug: bool = Field(default=False, alias="VL_DEBUG")
     log_level: str = Field(default="INFO", alias="VL_LOG_LEVEL")
@@ -100,6 +100,24 @@ class Settings(BaseSettings):
     # Semantic search (optional). Mock embeddings used automatically when VL_ENV=test.
     semantic_data_dir: str = Field(default="./data/semantic", alias="VL_SEMANTIC_DATA_DIR")
     semantic_use_mock: bool = Field(default=False, alias="VL_SEMANTIC_USE_MOCK")
+    # Vector database (Phase 3.1). Resolution order is implemented in
+    # app.domain.semantic.vector_config.resolve_vector_db_config():
+    #   1. VL_VECTOR_DB_MODE=local|server (explicit)
+    #   2. VL_QDRANT_URL set -> server
+    #   3. <semantic_root>/vector_db_primary.json written by the migration utility
+    #   4. local (embedded Qdrant under semantic_data_dir/qdrant)
+    # The application NEVER falls back from server to local automatically.
+    vector_db_mode: str | None = Field(default=None, alias="VL_VECTOR_DB_MODE")
+    qdrant_url: str | None = Field(default=None, alias="VL_QDRANT_URL")
+    qdrant_api_key: str | None = Field(default=None, alias="VL_QDRANT_API_KEY")
+    qdrant_timeout_sec: float = Field(default=10.0, alias="VL_QDRANT_TIMEOUT_SEC")
+    qdrant_max_attempts: int = Field(default=3, alias="VL_QDRANT_MAX_ATTEMPTS")
+    # Explicit embedded-Local path (isolated tests / rollback drills). Default: <semantic_root>/qdrant
+    qdrant_local_path: str | None = Field(default=None, alias="VL_QDRANT_LOCAL_PATH")
+    # Optional suffix appended to collection names (isolated test collections on a shared server).
+    qdrant_collection_suffix: str = Field(default="", alias="VL_QDRANT_COLLECTION_SUFFIX")
+    # Server must stay on this machine unless explicitly allowed (e.g. compose network on Linux).
+    qdrant_allow_remote: bool = Field(default=False, alias="VL_QDRANT_ALLOW_REMOTE")
 
     def feature_flags(self) -> dict[str, bool]:
         flags = _load_feature_defaults()

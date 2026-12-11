@@ -113,9 +113,15 @@ def test_dwell_not_early() -> None:
 
 
 def test_zone_enter_exit_presence() -> None:
+    """Genuine exit requires sustained outside beyond exit_hysteresis_sec (default 0.45s).
+
+    A single outside observation only starts the pending-exit timer; a second outside
+    after the hysteresis window confirms a physical leave (distinct from boundary flutter).
+    """
     tracker = ZonePresenceTracker()
     kinds: list[str] = []
-    for inside, t in [(False, 0), (True, 1), (True, 2), (False, 3)]:
+    # outside cold-start → enter → presence → pending outside → confirmed exit
+    for inside, t in [(False, 0), (True, 1), (True, 2), (False, 3), (False, 3.5)]:
         kinds.extend(
             e.kind
             for e in tracker.update(
@@ -129,6 +135,26 @@ def test_zone_enter_exit_presence() -> None:
         )
     assert "zone_enter" in kinds
     assert "zone_exit" in kinds
+
+
+def test_single_outside_observation_does_not_exit() -> None:
+    """One outside frame must not emit zone_exit — that would re-spam on bbox jitter."""
+    tracker = ZonePresenceTracker()
+    kinds: list[str] = []
+    for inside, t in [(True, 0), (True, 1), (False, 2)]:
+        kinds.extend(
+            e.kind
+            for e in tracker.update(
+                camera_id="cam",
+                track_id=1,
+                zone_id="z",
+                object_class="car",
+                inside=inside,
+                at=_ts(t),
+            )
+        )
+    assert "zone_enter" in kinds
+    assert "zone_exit" not in kinds
 
 
 def test_funnel_and_debug_bundle_same_run_shape() -> None:

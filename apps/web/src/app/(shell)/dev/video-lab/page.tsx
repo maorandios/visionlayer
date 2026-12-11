@@ -68,6 +68,8 @@ function VideoLabInner() {
   const [provider, setProvider] = useState<"auto" | "cuda" | "cpu">("auto");
   const [mode, setMode] = useState<"realtime" | "accelerated">("realtime");
   const [stride, setStride] = useState(1);
+  const [enableSemanticShared, setEnableSemanticShared] = useState(false);
+  const [semanticIndexPolicy, setSemanticIndexPolicy] = useState<"baseline" | "efficient">("baseline");
   const [busy, setBusy] = useState(false);
 
   const [drawMode, setDrawMode] = useState<"none" | "zone" | "line">("none");
@@ -246,6 +248,8 @@ function VideoLabInner() {
         mode,
         execution_provider: provider,
         frame_stride: stride,
+        enable_semantic_shared: enableSemanticShared,
+        semantic_index_policy: semanticIndexPolicy,
       });
       setSession(s);
       syncUrl(selected.id, s.id);
@@ -497,6 +501,29 @@ function VideoLabInner() {
                   disabled={busy}
                 />
               </label>
+              <label className="flex items-center gap-1" title="צינור משותף: פענוח+YOLOX פעם אחת לחוקים ולאינדוקס">
+                <input
+                  type="checkbox"
+                  checked={enableSemanticShared}
+                  onChange={(e) => setEnableSemanticShared(e.target.checked)}
+                  disabled={busy}
+                />
+                אינדוקס סמנטי משותף
+              </label>
+              {enableSemanticShared ? (
+                <label className="flex items-center gap-1" title="efficient ניסיוני — חיסכון וקטורים מדוד; לא מאושר כברירת מחדל תפעולית">
+                  מדיניות אינדוקס:
+                  <select
+                    className="rounded border border-border bg-surface px-2 py-1 text-ink"
+                    value={semanticIndexPolicy}
+                    onChange={(e) => setSemanticIndexPolicy(e.target.value as "baseline" | "efficient")}
+                    disabled={busy}
+                  >
+                    <option value="baseline">baseline (ברירת מחדל)</option>
+                    <option value="efficient">efficient (ניסיוני)</option>
+                  </select>
+                </label>
+              ) : null}
               <Button
                 variant="ghost"
                 className="text-xs"
@@ -517,6 +544,17 @@ function VideoLabInner() {
                 <p>זיהויים: {session.detections_count}</p>
                 <p>אירועים: {session.events_count}</p>
                 <p>תור: {session.queue_depth}</p>
+                {session.enable_semantic_shared ? (
+                  <>
+                    <p>סצנות סמנטיות: {session.semantic_stored_scenes ?? 0}</p>
+                    <p>אובייקטים סמנטיים: {session.semantic_stored_objects ?? 0}</p>
+                    <p>פערי כיסוי: {session.semantic_coverage_gaps ?? 0}</p>
+                    <p>
+                      YOLOX: {session.pipeline_counters?.yolox_inferences ?? "—"} / כפילויות:{" "}
+                      {session.pipeline_counters?.duplicate_yolox_inferences ?? "—"}
+                    </p>
+                  </>
+                ) : null}
                 {analyzing ? <p>{progressPhase}</p> : null}
               </div>
             ) : null}

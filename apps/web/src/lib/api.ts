@@ -377,6 +377,9 @@ export const api = {
         execution_provider?: "auto" | "cuda" | "cpu";
         frame_stride?: number;
         test_start_datetime?: string;
+        enable_semantic_shared?: boolean;
+        semantic_index_policy?: "baseline" | "efficient";
+        semantic_sample_interval_sec?: number;
       },
     ) {
       return request<import("@/lib/types").SimulationSession>(

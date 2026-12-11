@@ -68,6 +68,14 @@ class SimulationSession:
     inspector_tail: deque = field(default_factory=lambda: deque(maxlen=80))
     started_at: float | None = None
     finished_at: float | None = None
+    # Phase 2.4 combined processing
+    enable_semantic_shared: bool = False
+    semantic_index_policy: str = "efficient"
+    semantic_sample_interval_sec: float = 1.0
+    pipeline_counters: dict[str, Any] = field(default_factory=dict)
+    semantic_stored_scenes: int = 0
+    semantic_stored_objects: int = 0
+    semantic_coverage_gaps: int = 0
 
 
 # Process-wide registry (dev single-hub).
@@ -115,6 +123,17 @@ def session_to_dict(s: SimulationSession) -> dict[str, Any]:
         "inspector_tail": list(s.inspector_tail),
         "started_at": s.started_at,
         "finished_at": s.finished_at,
+        "enable_semantic_shared": s.enable_semantic_shared,
+        "semantic_index_policy": s.semantic_index_policy,
+        "semantic_stored_scenes": s.semantic_stored_scenes,
+        "semantic_stored_objects": s.semantic_stored_objects,
+        "semantic_coverage_gaps": s.semantic_coverage_gaps,
+        "pipeline_counters": dict(s.pipeline_counters),
+        "simulation_note_he": (
+            "נתוני סימולציה מתויגים — אינם היסטוריית מצלמה תפעולית."
+            if s.enable_semantic_shared
+            else None
+        ),
     }
 
 
@@ -186,6 +205,9 @@ async def start_simulation(
     frame_stride: int = 1,
     test_start_datetime: str | None = None,
     prefer_onnx: bool = True,
+    enable_semantic_shared: bool = False,
+    semantic_index_policy: str = "efficient",
+    semantic_sample_interval_sec: float = 1.0,
 ) -> SimulationSession:
     """Start a background paced simulation for an uploaded Video Lab asset."""
     session_id = f"vsim_{uuid.uuid4().hex[:12]}"
@@ -203,6 +225,9 @@ async def start_simulation(
         video_duration_sec=float(asset.duration_sec or 0),
         source_fps=float(asset.fps or 0),
         started_at=time.time(),
+        enable_semantic_shared=bool(enable_semantic_shared),
+        semantic_index_policy=str(semantic_index_policy or "efficient"),
+        semantic_sample_interval_sec=float(semantic_sample_interval_sec or 1.0),
     )
     pause_event = asyncio.Event()
     pause_event.set()
@@ -281,6 +306,28 @@ async def _run_loop(
 
     loop = asyncio.get_running_loop()
     det_queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=512)
+    # Import shared counters from vision when available
+    shared_counters = None
+    sem_consumer = None
+    try:
+        from pipeline.shared_frame import SharedPipelineCounters
+
+        shared_counters = SharedPipelineCounters()
+    except Exception:
+        shared_counters = None
+    if sess.enable_semantic_shared:
+        from app.domain.semantic.shared_consumer import SharedSemanticConsumer
+
+        sem_consumer = SharedSemanticConsumer(
+            asset_id=sess.asset_id,
+            camera_id=sess.camera_id,
+            session_id=sess.id,
+            index_policy=sess.semantic_index_policy,
+            sample_interval_sec=sess.semantic_sample_interval_sec,
+            execution_provider=sess.execution_provider,
+            counters=shared_counters,
+        )
+        sem_consumer.start()
     pace_realtime = sess.mode == "realtime"
     # Anchor wall clock on the *first detection*, not analyze() start — model
     # warmup would otherwise mark every run as "behind realtime" and the UI
@@ -388,6 +435,27 @@ async def _run_loop(
 
     consumer_task = asyncio.create_task(_consumer())
 
+    def _on_frame_analysis(
+        frame_index: int,
+        timestamp_sec: float,
+        width: int,
+        height: int,
+        image_bgr: Any,
+        frame_dets: list[dict[str, Any]],
+    ) -> None:
+        if sem_consumer is None:
+            return
+        # Rules already received detections via on_detection; semantic reuses
+        # the same YOLOX outputs (no second detector call for this frame).
+        sem_consumer.submit_frame(
+            frame_index=frame_index,
+            timestamp_sec=timestamp_sec,
+            width=width,
+            height=height,
+            image_bgr=image_bgr,
+            detections=frame_dets,
+        )
+
     def _analyze() -> Any:
         return analyze_uploaded_video(
             video_path=video_path,
@@ -396,6 +464,8 @@ async def _run_loop(
             model_path=model_path,
             on_detection=_on_detection_paced,
             on_progress=_on_progress,
+            on_frame_analysis=_on_frame_analysis if sem_consumer else None,
+            shared_counters=shared_counters,
             base_unix_ts=sess.base_unix_ts,
             frame_stride=sess.frame_stride,
         )
@@ -427,6 +497,15 @@ async def _run_loop(
     finally:
         await det_queue.put(None)
         await consumer_task
+        if sem_consumer is not None:
+            await asyncio.to_thread(sem_consumer.stop, timeout=60.0)
+            sess.semantic_stored_scenes = sem_consumer.stored_scenes
+            sess.semantic_stored_objects = sem_consumer.stored_objects
+            sess.semantic_coverage_gaps = sem_consumer.coverage_gaps
+        if shared_counters is not None:
+            sess.pipeline_counters = shared_counters.to_dict()
+            # Combined mode: one YOLOX per analyzed frame — duplicates must stay 0.
+            shared_counters.rules_batches = sess.events_count
         # End-of-stream: metrics finalize, no false physical exit alerts
         ids = await finalize_fn(sess.camera_id, sess.id)
         sess.event_ids.extend(ids)

@@ -12,24 +12,34 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app.domain.semantic import (
+    COLOR_HSV_PAYLOAD_VERSION,
     DEFAULT_CROP_PAD_RATIO,
     DEFAULT_INDEX_MODE,
+    DEFAULT_INDEX_POLICY,
     DEFAULT_SAMPLE_INTERVAL_SEC,
     SEMANTIC_INDEX_CONFIG_VERSION,
     SEMANTIC_MODEL_ID,
     SEMANTIC_MODEL_REVISION,
     SEMANTIC_OBJECT_INDEX_VERSION,
 )
+from app.domain.semantic.color_attr import analyze_crop_color_hsv
 from app.domain.semantic.crops import extract_object_crop
 from app.domain.semantic.embeddings import get_embedding_provider
+from app.domain.semantic.index_policy import (
+    EfficientObjectGate,
+    compact_hsv_scores,
+    downscale_gray,
+    scene_change_score,
+)
 from app.domain.semantic.paths import object_thumbnails_dir, thumbnails_dir
+from app.domain.semantic.resource_guards import indexing_allowed
 from app.domain.semantic.sampler import (
     estimate_sample_count,
     iter_sampled_frames,
     normalize_sample_interval,
     write_thumbnail,
 )
-from app.domain.semantic.vector_store import get_vector_store
+from app.domain.semantic.vector_store import VectorStoreUnavailable, get_vector_store
 
 logger = logging.getLogger(__name__)
 
@@ -45,12 +55,16 @@ class IndexJobState:
     effective_provider: str | None = None
     detector_provider: str | None = None
     index_mode: str = DEFAULT_INDEX_MODE  # scene|object|hybrid
+    index_policy: str = DEFAULT_INDEX_POLICY  # baseline|efficient
     error_he: str | None = None
     total_frames_est: int = 0
     processed_frames: int = 0
     stored_embeddings: int = 0
     detected_objects: int = 0
     stored_objects: int = 0
+    skipped_objects: int = 0
+    skipped_scenes: int = 0
+    coverage_gaps: int = 0
     object_counts: dict[str, int] = field(default_factory=dict)
     started_at: float | None = None
     finished_at: float | None = None
@@ -75,12 +89,16 @@ class IndexJobState:
             "effective_provider": self.effective_provider,
             "detector_provider": self.detector_provider,
             "index_mode": self.index_mode,
+            "index_policy": self.index_policy,
             "error_he": self.error_he,
             "total_frames_est": self.total_frames_est,
             "processed_frames": self.processed_frames,
             "stored_embeddings": self.stored_embeddings,
             "detected_objects": self.detected_objects,
             "stored_objects": self.stored_objects,
+            "skipped_objects": self.skipped_objects,
+            "skipped_scenes": self.skipped_scenes,
+            "coverage_gaps": self.coverage_gaps,
             "object_counts": dict(self.object_counts),
             "started_at": self.started_at,
             "finished_at": self.finished_at,
@@ -150,6 +168,7 @@ def start_index_job(
     sample_interval_sec: float | None = None,
     execution_provider: str = "auto",
     index_mode: str = DEFAULT_INDEX_MODE,
+    index_policy: str = DEFAULT_INDEX_POLICY,
     mock: bool = False,
     crop_pad_ratio: float = DEFAULT_CROP_PAD_RATIO,
     on_complete: Callable[[IndexJobState], None] | None = None,
@@ -158,9 +177,33 @@ def start_index_job(
     mode = (index_mode or DEFAULT_INDEX_MODE).strip().lower()
     if mode not in {"scene", "object", "hybrid"}:
         mode = DEFAULT_INDEX_MODE
+    policy = (index_policy or DEFAULT_INDEX_POLICY).strip().lower()
+    if policy not in {"baseline", "efficient"}:
+        policy = DEFAULT_INDEX_POLICY
     existing = get_active_job_for_asset(asset_id)
     if existing:
         return existing
+    # Defer optional background indexing when resources are constrained.
+    ok, reason = indexing_allowed()
+    if not ok and not mock:
+        job = IndexJobState(
+            id=f"semjob_{uuid.uuid4().hex[:12]}",
+            asset_id=asset_id,
+            camera_id=camera_id,
+            sample_interval_sec=interval,
+            execution_provider=execution_provider,
+            index_mode=mode,
+            index_policy=policy,
+            mock=mock,
+            crop_pad_ratio=crop_pad_ratio,
+            started_at=time.time(),
+            finished_at=time.time(),
+            status="failed",
+            error_he=f"אינדוקס נדחה זמנית — משאבים לא מספיקים. {reason or ''}".strip(),
+        )
+        with _lock:
+            _jobs[job.id] = job
+        return job
     job = IndexJobState(
         id=f"semjob_{uuid.uuid4().hex[:12]}",
         asset_id=asset_id,
@@ -168,6 +211,7 @@ def start_index_job(
         sample_interval_sec=interval,
         execution_provider=execution_provider,
         index_mode=mode,
+        index_policy=policy,
         total_frames_est=estimate_sample_count(
             duration_sec=duration_sec, fps=fps, interval_sec=interval
         ),
@@ -284,15 +328,29 @@ def _execute_job(job: IndexJobState, *, video_path: str) -> None:
                 obj_batch_meta = []
 
             detect_fn = None
-            if do_object and not job.mock:
-                from app.domain.semantic.detector_bridge import detect_objects, detector_info
+            track_scope = f"{job.asset_id}:{job.id}"
+            track_fps = max(1.0, 1.0 / max(job.sample_interval_sec, 0.1))
+            object_gate = EfficientObjectGate()
+            prev_scene_gray = None
+            last_scene_ts_ms: int | None = None
+            max_scene_gap_ms = int(max(job.sample_interval_sec, 2.0) * 1000.0 * 2)
 
-                detect_fn = detect_objects
+            if do_object and not job.mock:
+                from app.domain.semantic.detector_bridge import (
+                    detect_and_track,
+                    detector_info,
+                    reset_tracker,
+                )
+
+                detect_fn = detect_and_track
+                reset_tracker(track_scope)
                 try:
                     import numpy as _np
 
                     detect_fn(
                         _np.zeros((64, 64, 3), dtype=_np.uint8),
+                        scope_id=track_scope,
+                        frame_rate=track_fps,
                         execution_provider=job.execution_provider,
                     )
                     dinfo = detector_info()
@@ -318,47 +376,93 @@ def _execute_job(job: IndexJobState, *, video_path: str) -> None:
                     job.object_counts = dict(counts)
                     return
 
+                # Mid-job resource check — pause optional work, do not crash rules path.
+                ok, reason = indexing_allowed()
+                if not ok and not job.mock:
+                    job.coverage_gaps += 1
+                    logger.warning(
+                        "semantic_index_paused_resources asset=%s reason=%s",
+                        job.asset_id,
+                        reason,
+                    )
+                    if do_scene:
+                        flush_scene()
+                    if do_object:
+                        flush_objects()
+                    job.status = "failed"
+                    job.error_he = (
+                        f"אינדוקס הופסק באמצע בגלל מחסור במשאבים. {reason or ''}"
+                    ).strip()
+                    job.finished_at = time.time()
+                    job.elapsed_sec = job.finished_at - (job.started_at or t0)
+                    job.object_counts = dict(counts)
+                    return
+
                 frame_thumb_name = f"{sample.timestamp_ms:09d}.jpg"
                 frame_thumb_rel = f"{job.asset_id}/{frame_thumb_name}"
-                if do_scene or do_object:
+                wrote_frame_thumb = False
+
+                def ensure_frame_thumb() -> None:
+                    nonlocal wrote_frame_thumb
+                    if wrote_frame_thumb:
+                        return
                     write_thumbnail(sample.image_bgr, thumb_root / frame_thumb_name)
+                    wrote_frame_thumb = True
 
                 if do_scene:
-                    scene_batch_imgs.append(sample.image_bgr)
-                    scene_batch_meta.append(
-                        {
-                            "kind": "scene",
-                            "asset_id": job.asset_id,
-                            "camera_id": job.camera_id,
-                            "frame_index": sample.frame_index,
-                            "timestamp_ms": sample.timestamp_ms,
-                            "width": sample.width,
-                            "height": sample.height,
-                            "thumbnail_rel": frame_thumb_rel,
-                            "model_id": job.model_id,
-                            "model_revision": job.model_revision,
-                            "index_config_version": job.index_config_version,
-                            "sample_interval_sec": job.sample_interval_sec,
-                        }
-                    )
-                    if len(scene_batch_imgs) >= batch_size:
-                        flush_scene()
+                    keep_scene = True
+                    if job.index_policy == "efficient" and prev_scene_gray is not None:
+                        change = scene_change_score(prev_scene_gray, sample.image_bgr)
+                        gap_ok = (
+                            last_scene_ts_ms is None
+                            or (sample.timestamp_ms - last_scene_ts_ms) >= max_scene_gap_ms
+                        )
+                        # Keep on visible change OR max refresh interval.
+                        keep_scene = change >= 0.04 or gap_ok
+                    if keep_scene:
+                        ensure_frame_thumb()
+                        scene_batch_imgs.append(sample.image_bgr)
+                        scene_batch_meta.append(
+                            {
+                                "kind": "scene",
+                                "asset_id": job.asset_id,
+                                "camera_id": job.camera_id,
+                                "frame_index": sample.frame_index,
+                                "timestamp_ms": sample.timestamp_ms,
+                                "width": sample.width,
+                                "height": sample.height,
+                                "thumbnail_rel": frame_thumb_rel,
+                                "model_id": job.model_id,
+                                "model_revision": job.model_revision,
+                                "index_config_version": job.index_config_version,
+                                "sample_interval_sec": job.sample_interval_sec,
+                                "index_policy": job.index_policy,
+                            }
+                        )
+                        last_scene_ts_ms = sample.timestamp_ms
+                        if len(scene_batch_imgs) >= batch_size:
+                            flush_scene()
+                    else:
+                        job.skipped_scenes += 1
+                    prev_scene_gray = downscale_gray(sample.image_bgr)
 
                 if do_object:
                     if job.mock:
-                        # Synthetic mid-frame box for portable tests
                         h, w = sample.image_bgr.shape[:2]
                         dets = [
                             {
                                 "class_name": "car",
                                 "confidence": 0.9,
                                 "bbox": [w * 0.3, h * 0.3, w * 0.7, h * 0.7],
+                                "track_id": 1,
                             }
                         ]
                     else:
                         assert detect_fn is not None
                         dets = detect_fn(
                             sample.image_bgr,
+                            scope_id=track_scope,
+                            frame_rate=track_fps,
                             execution_provider=job.execution_provider,
                         )
                     job.detected_objects += len(dets)
@@ -371,9 +475,34 @@ def _execute_job(job: IndexJobState, *, video_path: str) -> None:
                         if crop is None:
                             continue
                         cls = str(det.get("class_name") or "")
+                        conf = float(det.get("confidence") or 0.0)
+                        area = int(crop.crop_width) * int(crop.crop_height)
+                        tid = det.get("track_id")
+                        track_id = int(tid) if tid is not None else None
+                        keep, _reason = object_gate.should_index(
+                            track_id=track_id,
+                            class_name=cls,
+                            confidence=conf,
+                            crop_area=area,
+                            timestamp_ms=sample.timestamp_ms,
+                            policy=job.index_policy,
+                        )
+                        if not keep:
+                            job.skipped_objects += 1
+                            continue
                         counts[cls] += 1
-                        obj_name = f"{sample.timestamp_ms:09d}_{di:02d}_{cls}.jpg"
-                        write_thumbnail(crop.image_bgr, obj_thumb_root / obj_name)
+                        ensure_frame_thumb()
+                        # Object preview: reuse frame thumb when crop is tiny; else crop thumb.
+                        if area < 48 * 48:
+                            obj_thumb_rel = frame_thumb_rel
+                        else:
+                            obj_name = (
+                                f"{sample.timestamp_ms:09d}_{di:02d}"
+                                f"_t{track_id if track_id is not None else 'x'}_{cls}.jpg"
+                            )
+                            write_thumbnail(crop.image_bgr, obj_thumb_root / obj_name)
+                            obj_thumb_rel = f"{job.asset_id}/{obj_name}"
+                        hsv = compact_hsv_scores(analyze_crop_color_hsv(crop.image_bgr))
                         obj_batch_imgs.append(crop.image_bgr)
                         obj_batch_meta.append(
                             {
@@ -383,19 +512,24 @@ def _execute_job(job: IndexJobState, *, video_path: str) -> None:
                                 "frame_index": sample.frame_index,
                                 "timestamp_ms": sample.timestamp_ms,
                                 "class_name": cls,
-                                "confidence": float(det.get("confidence") or 0.0),
+                                "confidence": conf,
                                 "bbox_xyxy": list(crop.bbox_xyxy),
                                 "frame_width": sample.width,
                                 "frame_height": sample.height,
                                 "crop_width": crop.crop_width,
                                 "crop_height": crop.crop_height,
-                                "thumbnail_rel": f"{job.asset_id}/{obj_name}",
+                                "thumbnail_rel": obj_thumb_rel,
                                 "frame_thumbnail_rel": frame_thumb_rel,
                                 "model_id": job.model_id,
                                 "model_revision": job.model_revision,
                                 "index_config_version": job.object_index_version,
                                 "sample_interval_sec": job.sample_interval_sec,
                                 "pad_ratio": job.crop_pad_ratio,
+                                "track_id": track_id,
+                                "track_scope": track_scope,
+                                "index_policy": job.index_policy,
+                                "color_hsv": hsv,
+                                "color_hsv_version": COLOR_HSV_PAYLOAD_VERSION,
                             }
                         )
                         if len(obj_batch_imgs) >= batch_size:
@@ -411,6 +545,10 @@ def _execute_job(job: IndexJobState, *, video_path: str) -> None:
                 flush_scene()
             if do_object:
                 flush_objects()
+            if do_object and not job.mock:
+                from app.domain.semantic.detector_bridge import reset_tracker
+
+                reset_tracker(track_scope)
             if job.processed_frames > 0:
                 job.total_frames_est = job.processed_frames
             job.object_counts = dict(counts)
@@ -422,11 +560,13 @@ def _execute_job(job: IndexJobState, *, video_path: str) -> None:
                     job.stored_embeddings + job.stored_objects
                 ) / job.elapsed_sec
             logger.info(
-                "semantic_index_completed asset=%s mode=%s frames=%s objects=%s sec=%.1f",
+                "semantic_index_completed asset=%s mode=%s policy=%s frames=%s objects=%s skipped_obj=%s sec=%.1f",
                 job.asset_id,
                 job.index_mode,
+                job.index_policy,
                 job.stored_embeddings,
                 job.stored_objects,
+                job.skipped_objects,
                 job.elapsed_sec,
             )
     except Exception as exc:
@@ -441,6 +581,11 @@ def _execute_job(job: IndexJobState, *, video_path: str) -> None:
 def _error_he(exc: Exception) -> str:
     msg = str(exc)
     low = msg.lower()
+    if isinstance(exc, VectorStoreUnavailable):
+        return (
+            "מסד הווקטורים (Qdrant Server) אינו זמין - האינדוקס נעצר. "
+            "הפעילו את Qdrant והריצו אינדוקס מחדש (reindex)."
+        )
     if "cuda" in low and "available" in low:
         return "CUDA לא זמין. בחרו auto/cpu או התקינו runtime מתאים."
     if "out of memory" in low or "oom" in low:
@@ -476,6 +621,28 @@ def delete_asset_index(asset_id: str) -> dict[str, Any]:
         "object_vectors_removed": removed_obj,
         "thumbnails_removed": thumb_deleted,
     }
+
+
+def resolve_index_status(
+    live_status: str, *, frames: int, objects: int, last_outcome: str | None
+) -> tuple[str, str | None]:
+    """Presentation status for an asset: (status, partial_reason).
+
+    ``last_outcome`` is the terminal state of the most recent job (failed|cancelled|completed|None).
+    A job that failed or was cancelled never yields "completed": vectors it already wrote are kept
+    (never deleted) but shown as ``partial``; with no vectors it is plain ``failed``/``cancelled``.
+    An active job (indexing/pending) always wins.
+    """
+    if live_status in ("indexing", "pending"):
+        return live_status, None
+    has_data = frames > 0 or objects > 0
+    if last_outcome in ("failed", "cancelled"):
+        if has_data:
+            return "partial", last_outcome
+        return last_outcome, None
+    if live_status == "not_indexed" and has_data:
+        return "completed", None
+    return live_status, None
 
 
 def index_status_for_asset(asset_id: str) -> dict[str, Any]:

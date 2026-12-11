@@ -8,6 +8,7 @@ import { Chip } from "@/components/ui/Chip";
 import { Input } from "@/components/ui/Input";
 import { EmptyBlock, ErrorBlock, LoadingBlock } from "@/components/ui/StateBlock";
 import { api } from "@/lib/api";
+import { describeVectorDb } from "@/lib/semantic-vector-db";
 import { t } from "@/i18n/he";
 import { useAuth } from "@/providers/AuthProvider";
 import type {
@@ -25,7 +26,7 @@ function fmtClock(sec: number | undefined | null): string {
   return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
 }
 
-function statusHe(status: string): string {
+function statusHe(status: string, partialReason?: string | null): string {
   const map: Record<string, string> = {
     not_indexed: "לא מאונדקס",
     pending: "ממתין",
@@ -34,7 +35,12 @@ function statusHe(status: string): string {
     failed: "נכשל",
     cancelled: "בוטל",
     stale: "מיושן",
+    partial: "חלקי",
   };
+  if (status === "partial") {
+    const why = partialReason === "cancelled" ? "בוטל באמצע" : partialReason === "failed" ? "נכשל באמצע" : "";
+    return why ? `${map.partial} (${why})` : map.partial;
+  }
   return map[status] ?? status;
 }
 
@@ -261,10 +267,7 @@ export default function SemanticLabPage() {
     }
   };
 
-  const storageMb = useMemo(
-    () => ((status?.vector_storage_bytes ?? 0) / (1024 * 1024)).toFixed(1),
-    [status],
-  );
+  const vdb = useMemo(() => describeVectorDb(status), [status]);
 
   if (!enabled) {
     return <EmptyBlock message="מעבדת חיפוש סמנטי" hint="הפיצ׳ר כבוי — FEATURE_SEMANTIC_SEARCH" />;
@@ -323,7 +326,7 @@ export default function SemanticLabPage() {
                     <div className="min-w-0 flex-1">
                       <div className="truncate font-medium text-ink">{a.name_he}</div>
                       <div className="text-xs text-ink-muted">
-                        {fmtClock(a.duration_sec)} · {a.width}×{a.height} · {statusHe(a.index_status)}
+                        {fmtClock(a.duration_sec)} · {a.width}×{a.height} · {statusHe(a.index_status, a.partial_reason)}
                         {a.indexed_frames ? ` · ${a.indexed_frames} סצנות` : ""}
                         {a.indexed_objects ? ` · ${a.indexed_objects} אובייקטים` : ""}
                         {a.needs_object_upgrade ? " · דורש שדרוג היברידי" : ""}
@@ -603,10 +606,13 @@ export default function SemanticLabPage() {
             <p>סטטוס מודל: {String(status?.model?.status ?? status?.model?.effective_device ?? "—")}</p>
             <p>CUDA: {String(status?.model?.using_cuda ?? "—")}</p>
             <p>GPU: {String(status?.model?.gpu_name ?? "—")}</p>
-            <p>וידאו מאונדקס: {status?.indexed_video_count ?? 0}</p>
-            <p>סצנות: {status?.indexed_frame_count ?? 0}</p>
-            <p>אובייקטים: {status?.indexed_object_count ?? 0}</p>
-            <p>אחסון וקטורים: {storageMb} MB</p>
+            <p>וידאו מאונדקס: {status?.indexed_video_count ?? "לא זמין"}</p>
+            <p>מסד וקטורים: {vdb.modeLabel}</p>
+            <p>חיבור: {vdb.connectionLabel}</p>
+            {vdb.errorText ? <p className="break-all text-red-600">{vdb.errorText}</p> : null}
+            <p>סצנות: {vdb.sceneVectors ?? "לא זמין"}</p>
+            <p>אובייקטים: {vdb.objectVectors ?? "לא זמין"}</p>
+            <p>אחסון וקטורים: {vdb.storageLabel}</p>
             <p className="break-all">נתיב: {status?.semantic_data_dir}</p>
             {selectedHit ? (
               <div className="space-y-1 border-t border-border pt-2">

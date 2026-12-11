@@ -83,6 +83,8 @@ def run_video_lab_analysis(
     camera_id: str,
     on_detection: Callable[[dict[str, Any]], None] | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
+    on_frame_analysis: Callable[..., None] | None = None,
+    shared_counters: Any | None = None,
     prefer_onnx: bool = True,
     model_path: Path | str | None = None,
     base_unix_ts: float | None = None,
@@ -100,19 +102,80 @@ def run_video_lab_analysis(
     meta = source.metadata()
     fps = float(meta.fps) if meta.fps and meta.fps > 0 else DEFAULT_TRACKER_CONFIG.default_fps
     stride = max(1, int(frame_stride if frame_stride is not None else runtime.frame_stride))
-    detector = create_detector(
-        prefer_onnx=prefer_onnx,
-        model_path=model_path,
-        target_classes=target_classes,
-        conf_threshold=conf_threshold,
-        score_threshold=score_threshold,
-        uniform_threshold=uniform_threshold,
-    )
+    # Reuse the process-wide shared YOLOX session when config matches semantic indexing.
+    # Explicit conf/score/uniform overrides still create a dedicated detector.
+    if (
+        conf_threshold is None
+        and score_threshold is None
+        and not uniform_threshold
+        and prefer_onnx
+    ):
+        from boundary import detect_objects_in_frame, get_frame_detector_info
+
+        # Warm / bind shared cache with default Video Lab settings.
+        import numpy as _np
+
+        detect_objects_in_frame(
+            _np.zeros((64, 64, 3), dtype=_np.uint8),
+            execution_provider=getattr(runtime, "execution_provider", "auto"),
+            target_classes=target_classes,
+            model_path=model_path,
+            prefer_onnx=prefer_onnx,
+        )
+        info = get_frame_detector_info()
+        # Prefer the cached instance via a thin adapter that calls detect_objects_in_frame.
+        class _SharedDetectorAdapter:
+            name = "yolox_onnx_shared"
+
+            @property
+            def supported_classes(self):
+                return tuple(info.get("supported_classes") or ())
+
+            def detect(self, image_bgr):
+                from detectors.base import RawDetection
+
+                raw = detect_objects_in_frame(
+                    image_bgr,
+                    execution_provider=getattr(runtime, "execution_provider", "auto"),
+                    target_classes=target_classes,
+                    model_path=model_path,
+                    prefer_onnx=prefer_onnx,
+                )
+                return [
+                    RawDetection(
+                        class_name=str(d["class_name"]),
+                        confidence=float(d["confidence"]),
+                        bbox=(
+                            float(d["bbox"][0]),
+                            float(d["bbox"][1]),
+                            float(d["bbox"][2]),
+                            float(d["bbox"][3]),
+                        ),
+                    )
+                    for d in raw
+                ]
+
+            def provider_info(self):
+                return get_frame_detector_info()
+
+        detector = _SharedDetectorAdapter()
+    else:
+        detector = create_detector(
+            prefer_onnx=prefer_onnx,
+            model_path=model_path,
+            target_classes=target_classes,
+            conf_threshold=conf_threshold,
+            score_threshold=score_threshold,
+            uniform_threshold=uniform_threshold,
+        )
     tracker = create_tracker(
         kind=tracker_kind,
         frame_rate=max(1.0, fps / float(stride)),
         config=tracker_config,
     )
+    if shared_counters is not None:
+        shared_counters.detector_sessions = 1
+        shared_counters.tracker_instances = 1
     return analyze_video(
         source,
         detector,
@@ -122,6 +185,8 @@ def run_video_lab_analysis(
         source_label="development_video",
         on_detection=on_detection,
         on_progress=on_progress,
+        on_frame_analysis=on_frame_analysis,
+        shared_counters=shared_counters,
         frame_stride=stride,
         tracker_config=tracker_config,
     )
