@@ -169,9 +169,12 @@ def analyze_video(
             video_t = float(packet.timestamp_sec)
             ts = base + video_t
             src = source_label if source_label in ALLOWED_SOURCES else "development_video"
+            stab = getattr(tr, "stabilized_class", None) or tr.class_name
+            raw = getattr(tr, "raw_class", None) or tr.class_name
+            fam = getattr(tr, "object_family", None)
             det = build_detection(
                 camera_id=cam_id,
-                class_name=tr.class_name,
+                class_name=stab,
                 confidence=round(float(tr.confidence), 4),
                 bbox=[float(x) for x in tr.bbox],
                 timestamp=ts,
@@ -180,6 +183,11 @@ def analyze_video(
                 frame_size=(int(packet.width), int(packet.height)),
                 frame_index=int(packet.frame_index),
                 video_timestamp_sec=video_t,
+                object_family=fam,
+                raw_class=raw,
+                stabilized_class=stab,
+                tracking_state=getattr(tr, "tracking_state", None) or "tracked",
+                observed=bool(getattr(tr, "observed", True)),
             )
             detections.append(det)
             gallery_obs.append(dict(det))
@@ -195,7 +203,9 @@ def analyze_video(
             frame_boxes.append(
                 {
                     "track_id": tr.track_id,
-                    "class": tr.class_name,
+                    "class": stab,
+                    "raw_class": raw,
+                    "object_family": fam,
                     "confidence": tr.confidence,
                     "bbox": bbox_list,
                     "anchor_px": anchor_px,

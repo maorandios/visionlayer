@@ -159,10 +159,13 @@ class LiveFrameProcessor:
         )
         for tr in tracked:
             bbox = [float(x) for x in tr.bbox]
+            stab = getattr(tr, "stabilized_class", None) or tr.class_name
+            raw = getattr(tr, "raw_class", None) or tr.class_name
+            fam = getattr(tr, "object_family", None)
             out.detections.append(
                 build_detection(
                     camera_id=self.camera_id,
-                    class_name=tr.class_name,
+                    class_name=stab,
                     confidence=round(float(tr.confidence), 4),
                     bbox=bbox,
                     timestamp=wall,
@@ -170,12 +173,19 @@ class LiveFrameProcessor:
                     track_id=int(tr.track_id),
                     frame_size=(int(pkt.width), int(pkt.height)),
                     frame_index=int(pkt.frame_index),
+                    object_family=fam,
+                    raw_class=raw,
+                    stabilized_class=stab,
+                    tracking_state=getattr(tr, "tracking_state", None) or "tracked",
+                    observed=bool(getattr(tr, "observed", True)),
                 )
             )
             out.boxes.append(
                 {
                     "track_id": int(tr.track_id),
-                    "class": tr.class_name,
+                    "class": stab,
+                    "raw_class": raw,
+                    "object_family": fam,
                     "confidence": round(float(tr.confidence), 3),
                     "bbox": bbox,
                 }

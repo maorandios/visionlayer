@@ -26,27 +26,22 @@ export function perpendicularUnit(a: PixelPt, b: PixelPt): { left: PixelPt; righ
 }
 
 /**
- * Crossing from the "left" side of A→B toward the "right" side is a_to_b
- * in VisionLayer spatial convention (signed side flip +→− along normal).
- * We map:
- *   arrow pointing along `left`  (away from line on left side)  → visual "from right toward left"
- * Actually for UX we show arrows pointing AWAY from the line on each side,
- * indicating "crossing toward that side".
+ * Backend signed-side convention (image coords, y↓):
+ *   line_side > 0  → left of directed segment A→B
+ *   a_to_b         → side flips + → − (crossing toward the right side)
+ *   b_to_a         → side flips − → + (crossing toward the left side)
  *
- * Crossing toward the left side of A→B  ↔  b_to_a  (arriving on left = came from right = b_to_a?)
- *
- * Keep mapping stable and documented:
- *   left-side arrow selected  → a_to_b
- *   right-side arrow selected → b_to_a
- *
- * (Matches point order: point0=A, point1=B; left of AB.)
+ * UX arrows point AWAY from the line on each side = "count crossings toward this side".
+ * Therefore:
+ *   left-side arrow  (toward +)  → b_to_a
+ *   right-side arrow (toward −)  → a_to_b
  */
 export function arrowDirection(side: "left" | "right"): Exclude<MetricDirection, "any"> {
-  return side === "left" ? "a_to_b" : "b_to_a";
+  return side === "left" ? "b_to_a" : "a_to_b";
 }
 
 export function sideForDirection(dir: Exclude<MetricDirection, "any">): "left" | "right" {
-  return dir === "a_to_b" ? "left" : "right";
+  return dir === "a_to_b" ? "right" : "left";
 }
 
 export type ArrowLayout = {

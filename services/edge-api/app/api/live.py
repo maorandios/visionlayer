@@ -241,4 +241,48 @@ async def live_frame(
     )
 
 
+@router.get("/{camera_id}/live/spatial-diagnostics")
+async def live_spatial_diagnostics(
+    camera_id: str,
+    request: Request,
+    _user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Developer-only spatial diagnostics for the last analyzed live frame."""
+    require_live_enabled()
+    camera = await _rtsp_camera(db, camera_id)
+    manager = get_manager(request)
+    worker = manager.get(camera_id)
+    if worker is None:
+        raise NotFoundError("אין אבחון מרחבי: הניתוח אינו פעיל")
+    from sqlalchemy import select
+
+    from app.adapters.models import Line, Zone
+
+    zones = (
+        await db.execute(select(Zone).where(Zone.camera_id == camera_id, Zone.enabled.is_(True)))
+    ).scalars().all()
+    lines = (
+        await db.execute(select(Line).where(Line.camera_id == camera_id, Line.enabled.is_(True)))
+    ).scalars().all()
+    diag = dict(getattr(worker, "_last_spatial_diag", None) or {})
+    diag["camera_id"] = camera.id
+    diag["zones"] = [
+        {"id": z.id, "name": z.name, "points": z.points_json}
+        for z in zones
+        if z.kind == "polygon"
+    ]
+    diag["lines"] = [
+        {
+            "id": ln.id,
+            "name": ln.name,
+            "points": ln.points_json,
+            "label_a_to_b": ln.label_a_to_b,
+            "label_b_to_a": ln.label_b_to_a,
+        }
+        for ln in lines
+    ]
+    return diag
+
+
 __all__ = ["router", "apply_live_state"]

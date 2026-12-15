@@ -104,9 +104,9 @@ export function objectPlural(classes: string[] | undefined): string {
   return list.map((c) => map[c] ?? objectClassHe(c)).join(" / ") || "אובייקטים";
 }
 
+/** Fallback when a line has no custom direction labels — keep neutral (not כניסה/יציאה). */
 export function defaultDirectionLabel(dir: string | null | undefined): string | null {
-  if (dir === "a_to_b") return "כניסה";
-  if (dir === "b_to_a") return "יציאה";
+  if (dir === "a_to_b" || dir === "b_to_a") return "החץ שנבחר";
   return null;
 }
 

@@ -74,19 +74,22 @@ def test_zone_boundary_flutter_does_not_reenter() -> None:
             point=(0.5, 0.6),
         )
         kinds.extend(e.kind for e in evs)
-    assert kinds.count("zone_enter") == 1
+    # First observation starts inside — appeared_inside, not zone_enter.
+    assert kinds.count("appeared_inside") == 1
+    assert kinds.count("zone_enter") == 0
     assert kinds.count("zone_exit") == 0
 
 
 def test_track_id_split_while_inside_does_not_reenter() -> None:
-    """ByteTrack ID change mid-zone must not emit a second zone_enter."""
+    """ByteTrack ID change mid-zone must not emit a second appeared_inside/enter."""
     tracker = ZonePresenceTracker(
         fragment_window_sec=1.2,
         fragment_radius=0.04,
         fragment_min_stale_sec=0.3,
     )
+    appeared = 0
     enters = 0
-    # Track 10 enters then goes silent (lost) while still "in"
+    # Track 10 appears inside then goes silent (lost) while still "in"
     for t in (0.0, 0.3, 0.5):
         evs = tracker.update(
             camera_id="cam",
@@ -97,6 +100,7 @@ def test_track_id_split_while_inside_does_not_reenter() -> None:
             at=_ts(t),
             point=(0.48, 0.55),
         )
+        appeared += sum(1 for e in evs if e.kind == "appeared_inside")
         enters += sum(1 for e in evs if e.kind == "zone_enter")
     # Same car reappears as track 99 after donor is stale (≥0.3s)
     evs = tracker.update(
@@ -108,8 +112,10 @@ def test_track_id_split_while_inside_does_not_reenter() -> None:
         at=_ts(0.9),
         point=(0.50, 0.56),
     )
+    appeared += sum(1 for e in evs if e.kind == "appeared_inside")
     enters += sum(1 for e in evs if e.kind == "zone_enter")
-    assert enters == 1
+    assert appeared == 1
+    assert enters == 0
     assert tracker.duration_seconds(camera_id="cam", track_id=10, zone_id="road", at=_ts(0.9)) is None
     assert tracker.duration_seconds(camera_id="cam", track_id=99, zone_id="road", at=_ts(0.9)) is not None
 
@@ -121,6 +127,7 @@ def test_track_id_split_after_brief_exit_does_not_reenter() -> None:
         fragment_window_sec=1.2,
         fragment_radius=0.04,
     )
+    appeared = 0
     enters = 0
     exits = 0
     seq = [
@@ -140,16 +147,18 @@ def test_track_id_split_after_brief_exit_does_not_reenter() -> None:
             at=_ts(t),
             point=pt,
         )
+        appeared += sum(1 for e in evs if e.kind == "appeared_inside")
         enters += sum(1 for e in evs if e.kind == "zone_enter")
         exits += sum(1 for e in evs if e.kind == "zone_exit")
-    assert enters == 1
+    assert appeared == 1
+    assert enters == 0
     assert exits == 1
 
 
 def test_two_distinct_cars_still_get_two_enters() -> None:
     """Far-apart cars in the same zone must not be coalesced."""
     tracker = ZonePresenceTracker()
-    enters = 0
+    appeared = 0
     for tid, pt, t in [(1, (0.2, 0.5), 0.0), (2, (0.8, 0.5), 0.3)]:
         evs = tracker.update(
             camera_id="cam",
@@ -160,14 +169,14 @@ def test_two_distinct_cars_still_get_two_enters() -> None:
             at=_ts(t),
             point=pt,
         )
-        enters += sum(1 for e in evs if e.kind == "zone_enter")
-    assert enters == 2
+        appeared += sum(1 for e in evs if e.kind == "appeared_inside")
+    assert appeared == 2
 
 
 def test_two_live_neighbors_both_enter() -> None:
-    """Two people updating in the same zone must each get zone_enter."""
+    """Two people updating in the same zone must each get appeared_inside."""
     tracker = ZonePresenceTracker()
-    enters = 0
+    appeared = 0
     # Both tracks keep receiving frames — neither is stale.
     seq = [
         (1, 0.0, (0.48, 0.55)),
@@ -186,8 +195,8 @@ def test_two_live_neighbors_both_enter() -> None:
             at=_ts(t),
             point=pt,
         )
-        enters += sum(1 for e in evs if e.kind == "zone_enter")
-    assert enters == 2
+        appeared += sum(1 for e in evs if e.kind == "appeared_inside")
+    assert appeared == 2
 
 
 def test_zone_exit_fires_once() -> None:

@@ -14,12 +14,22 @@ type Props = {
   status: LiveStatus | null;
   overlay: boolean;
   onToggleOverlay: () => void;
+  spatialDiag?: boolean;
+  onToggleSpatialDiag?: () => void;
   /** Called after start/stop so the parent refreshes status + camera list. */
   onChanged: () => void;
 };
 
 /** Live RTSP controls + measured stats (received FPS, detection FPS, frame age) for the camera screen. */
-export function LiveCameraBar({ cameraId, status, overlay, onToggleOverlay, onChanged }: Props) {
+export function LiveCameraBar({
+  cameraId,
+  status,
+  overlay,
+  onToggleOverlay,
+  spatialDiag = false,
+  onToggleSpatialDiag,
+  onChanged,
+}: Props) {
   const { token } = useAuth();
   const [busy, setBusy] = useState(false);
   const running = Boolean(status?.running);
@@ -74,6 +84,18 @@ export function LiveCameraBar({ cameraId, status, overlay, onToggleOverlay, onCh
           {overlay ? <Eye className="h-4 w-4" aria-hidden /> : <EyeOff className="h-4 w-4" aria-hidden />}
           {t("liveOverlayToggle")}
         </Button>
+        {onToggleSpatialDiag ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={onToggleSpatialDiag}
+            aria-pressed={spatialDiag}
+            data-testid="live-spatial-diag-toggle"
+            title={t("liveSpatialDiagToggle")}
+          >
+            {t("liveSpatialDiagToggle")}
+          </Button>
+        ) : null}
         <Button
           size="sm"
           variant="secondary"

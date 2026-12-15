@@ -72,6 +72,11 @@ export function stepError(state: RuleWizardState, step: StepId): string | null {
       if (need === "line" && !state.lineId) {
         return "סמנו קו, בחרו כיוון מעבר, ולחצו «שמור והמשך».";
       }
+      // Direction may be "any" only after an explicit "both directions" choice in PlaceLineSetup.
+      // Missing direction (null/undefined) is incomplete; default state uses "any" before place.
+      if (need === "line" && state.lineId && state.direction !== "any" && state.direction !== "a_to_b" && state.direction !== "b_to_a") {
+        return "בחרו כיוון מעבר על התמונה.";
+      }
       return null;
     }
     case "details": {

@@ -333,7 +333,11 @@ async def test_s05b_end_of_stream_does_not_fake_physical_exit(gt_factory) -> Non
 
 @pytest.mark.asyncio
 async def test_s05c_emit_exit_rules_opt_in_still_works(gt_factory) -> None:
-    """QA opt-in: emit_exit_rules=True may still create finalized zone_exit."""
+    """QA opt-in: emit_exit_rules=True creates zone_exit only after confirmed outside.
+
+    Phase 3.3.5A: finalize without an outside observation emits track_lost, not
+    zone_exit — so a zone_exit rule must not fire on end-of-stream alone.
+    """
     cam = "cam_gt_s05c"
     await _seed_zone_cam(
         gt_factory,
@@ -349,6 +353,7 @@ async def test_s05c_emit_exit_rules_opt_in_still_works(gt_factory) -> None:
             }
         ],
     )
+    # Always inside then finalize → track_lost, no zone_exit product event.
     dets = [_det(camera_id=cam, track_id=1, t_sec=float(t), bbox=BBOX_IN) for t in range(0, 5)]
     ids = await _pipe(gt_factory).handle_batch(
         dets,
@@ -360,9 +365,41 @@ async def test_s05c_emit_exit_rules_opt_in_still_works(gt_factory) -> None:
     )
     async with gt_factory() as session:
         rows = (await session.execute(select(Event).where(Event.id.in_(ids)))).scalars().all()
-    assert len(rows) == 1
-    assert rows[0].type == "zone_exit"
-    assert rows[0].payload_json.get("finalized") is True
+    assert rows == []
+
+    # Confirmed outside → inside→outside with hysteresis → zone_exit still works.
+    cam2 = "cam_gt_s05c2"
+    await _seed_zone_cam(
+        gt_factory,
+        cam_id=cam2,
+        zone_id="z_gt2",
+        rules=[
+            {
+                "conditions": {
+                    "trigger": "zone_exit",
+                    "object_classes": ["person"],
+                    "camera_id": cam2,
+                    "zone_id": "z_gt2",
+                }
+            }
+        ],
+    )
+    dets2 = [
+        *[_det(camera_id=cam2, track_id=1, t_sec=float(t), bbox=BBOX_IN) for t in range(0, 3)],
+        _det(camera_id=cam2, track_id=1, t_sec=3.0, bbox=BBOX_OUT),
+        _det(camera_id=cam2, track_id=1, t_sec=3.6, bbox=BBOX_OUT),
+    ]
+    ids2 = await _pipe(gt_factory).handle_batch(
+        dets2,
+        once_per_track=True,
+        metrics_scope="video_lab",
+        analysis_run_id="s05c2",
+        finalize=False,
+        emit_exit_rules=True,
+    )
+    async with gt_factory() as session:
+        rows2 = (await session.execute(select(Event).where(Event.id.in_(ids2)))).scalars().all()
+    assert any(r.type == "zone_exit" for r in rows2)
 
 
 @pytest.mark.asyncio

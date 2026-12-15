@@ -14,7 +14,11 @@ from typing import Any, Callable, Iterable, Sequence
 import numpy as np
 
 from detectors.base import RawDetection
-from detectors.yolox_onnx import CONFUSED_CLASS_GROUPS, PRIMARY_CLASSES, _iou_xyxy, _nms
+from detectors.yolox_onnx import (
+    PRIMARY_CLASSES,
+    _collapse_confused_classes,
+    _nms,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,33 +164,7 @@ def merge_detections(
         for j in order:
             kept.append(group[j])
 
-    return _collapse_confused(kept, iou_thr=iou_thr)
-
-
-def _collapse_confused(dets: list[RawDetection], *, iou_thr: float) -> list[RawDetection]:
-    if len(dets) <= 1:
-        return list(dets)
-    suppressed = [False] * len(dets)
-    for group in CONFUSED_CLASS_GROUPS:
-        idxs = [i for i, d in enumerate(dets) if d.class_name in group]
-        for a in idxs:
-            if suppressed[a]:
-                continue
-            for b in idxs:
-                if a == b or suppressed[b]:
-                    continue
-                if _iou_xyxy(dets[a].bbox, dets[b].bbox) < iou_thr:
-                    continue
-                prefer_a = (dets[a].confidence, dets[a].class_name == "bicycle") >= (
-                    dets[b].confidence,
-                    dets[b].class_name == "bicycle",
-                )
-                if prefer_a:
-                    suppressed[b] = True
-                else:
-                    suppressed[a] = True
-                    break
-    return [d for i, d in enumerate(dets) if not suppressed[i]]
+    return _collapse_confused_classes(kept, iou_thr=iou_thr, contain_thr=0.55)
 
 
 DetectFn = Callable[[np.ndarray], list[RawDetection]]

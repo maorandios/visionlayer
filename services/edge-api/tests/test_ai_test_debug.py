@@ -153,7 +153,9 @@ def test_single_outside_observation_does_not_exit() -> None:
                 at=_ts(t),
             )
         )
-    assert "zone_enter" in kinds
+    # Phase 3.3.5A: first observation inside → appeared_inside (not zone_enter).
+    assert "appeared_inside" in kinds
+    assert "zone_enter" not in kinds
     assert "zone_exit" not in kinds
 
 

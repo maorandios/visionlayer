@@ -61,6 +61,11 @@ def build_detection(
     frame_size: Collection[int] | None = None,
     frame_index: int | None = None,
     video_timestamp_sec: float | None = None,
+    object_family: str | None = None,
+    raw_class: str | None = None,
+    stabilized_class: str | None = None,
+    tracking_state: str | None = None,
+    observed: bool | None = None,
 ) -> dict[str, Any]:
     """Build a Detection dict and validate it."""
     box = [float(x) for x in bbox]
@@ -82,6 +87,16 @@ def build_detection(
         payload["frame_index"] = int(frame_index)
     if video_timestamp_sec is not None:
         payload["video_timestamp_sec"] = float(video_timestamp_sec)
+    if object_family is not None:
+        payload["object_family"] = object_family
+    if raw_class is not None:
+        payload["raw_class"] = str(raw_class)
+    if stabilized_class is not None:
+        payload["stabilized_class"] = str(stabilized_class)
+    if tracking_state is not None:
+        payload["tracking_state"] = str(tracking_state)
+    if observed is not None:
+        payload["observed"] = bool(observed)
     validate_detection(payload)
     return payload
 

@@ -58,7 +58,7 @@ export function EventDetailView({
   backLabel,
 }: Props) {
   const { token, hub } = useAuth();
-  const { cameraName, zoneName, lineName, ruleName } = useCatalog();
+  const { cameraName, zoneName, lineName, ruleName, ruleNames } = useCatalog();
   const [event, setEvent] = useState<EventItem | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -154,7 +154,9 @@ export function EventDetailView({
   const when = formatDateTime(event.started_at);
   const zoneLabel = event.zone_id ? zoneName(event.zone_id) : null;
   const lineLabel = lineId ? lineName(lineId) : null;
-  const dirLabel = directionLabelHe(direction);
+  const dirLabel =
+    (lineId && direction ? ruleNames.directionLabel?.(lineId, direction) : null) ||
+    directionLabelHe(direction);
   const panel = variant === "panel";
   const mediaClass = `w-full rounded-lg border border-border bg-black object-contain ${panel ? "max-h-56" : "max-h-[28rem]"}`;
   const resolvedBackLabel =

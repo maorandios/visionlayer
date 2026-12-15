@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 # --- Auth ---
 
@@ -135,7 +135,8 @@ class ScheduleSchema(BaseModel):
 
 
 class RuleConditions(BaseModel):
-    object_classes: list[str] = Field(min_length=1)
+    object_classes: list[str] = Field(default_factory=list)
+    object_families: list[Literal["PERSON", "VEHICLE"]] | None = None
     camera_id: str | None = None
     zone_id: str | None = None
     line_id: str | None = None
@@ -158,6 +159,15 @@ class RuleConditions(BaseModel):
     operator: Literal["gte", "gt", "lte", "lt", "eq"] | None = "gte"
     aggregation_window_seconds: int | None = Field(default=None, ge=1)
     aggregation: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def require_object_filter(self) -> RuleConditions:
+        classes = [c for c in (self.object_classes or []) if str(c).strip()]
+        families = list(self.object_families or [])
+        if not classes and not families:
+            raise ValueError("conditions require object_classes and/or object_families")
+        self.object_classes = classes
+        return self
 
 
 class LineCreate(BaseModel):

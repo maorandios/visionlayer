@@ -118,15 +118,23 @@ export function LineMetricSetup({
   useEffect(() => {
     if (phase === "drawing" && lineComplete) {
       if (mode === "crossing") {
-        setDirection("any");
-        setCrossingPickOne(false);
-        setPhase("crossing_mode");
+        // Do not pre-select "any" for rules — user must pick both or one direction.
+        // Metrics still land on the both/one toggle with "any" as the starting highlight.
+        if (variant === "rule") {
+          setDirection(null);
+          setCrossingPickOne(false);
+          setPhase("crossing_mode");
+        } else {
+          setDirection("any");
+          setCrossingPickOne(false);
+          setPhase("crossing_mode");
+        }
       } else {
         setDirection(null);
         setPhase("direction");
       }
     }
-  }, [phase, lineComplete, mode]);
+  }, [phase, lineComplete, mode, variant]);
 
   const arrows = useMemo(() => {
     if (!a || !b) return [];
@@ -137,14 +145,19 @@ export function LineMetricSetup({
   const showArrows =
     phase === "direction" || (phase === "ready" && direction && direction !== "any") || (phase === "crossing_mode" && crossingPickOne);
 
+  // crossing_mode must not auto-complete: user must explicitly pick "both" or "one direction".
   const ready =
     lineComplete &&
+    phase !== "crossing_mode" &&
+    phase !== "drawing" &&
+    phase !== "choose_source" &&
     (mode === "crossing"
       ? direction === "any" || direction === "a_to_b" || direction === "b_to_a"
       : direction === "a_to_b" || direction === "b_to_a");
 
   useEffect(() => {
-    if (ready && (phase === "direction" || phase === "crossing_mode")) {
+    // Only auto-advance from the arrow-pick step — never skip crossing_mode.
+    if (ready && phase === "direction") {
       setPhase("ready");
     }
   }, [ready, phase, direction]);
@@ -179,9 +192,15 @@ export function LineMetricSetup({
     setLineId(ln.id);
     setError(null);
     if (mode === "crossing") {
-      setDirection("any");
-      setCrossingPickOne(false);
-      setPhase("crossing_mode");
+      if (variant === "rule") {
+        setDirection(null);
+        setCrossingPickOne(false);
+        setPhase("crossing_mode");
+      } else {
+        setDirection("any");
+        setCrossingPickOne(false);
+        setPhase("crossing_mode");
+      }
     } else {
       setDirection(null);
       setPhase("direction");

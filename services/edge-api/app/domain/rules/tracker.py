@@ -28,15 +28,19 @@ class PresenceState:
     # suppresses zone_enter spam from bbox jitter at the polygon edge.
     outside_since: datetime | None = None
     last_point: tuple[float, float] | None = None
+    # True when the object was observed outside before this inside session.
+    crossed_boundary: bool = False
+    membership: str = "inside"  # outside|entering|inside|exiting|temporarily_unobserved|unknown
 
 
 @dataclass(frozen=True, slots=True)
 class ZoneTransition:
-    kind: str  # zone_enter | zone_exit | zone_presence | dwell_threshold_reached
+    kind: str  # zone_enter | appeared_inside | zone_exit | zone_presence | dwell | track_lost
     zone_id: str
     duration_seconds: float
     entered_at: datetime
     occurrence_id: str
+    membership: str | None = None
 
 
 @dataclass(slots=True)
@@ -61,6 +65,8 @@ class ZonePresenceTracker:
         self._states: dict[tuple[str, int, str], PresenceState] = {}
         # Recent confirmed leaves — used to absorb ByteTrack ID splits.
         self._recent_leaves: dict[tuple[str, str], list[_RecentLeave]] = {}
+        # Tracks observed outside a zone (enables true outside→inside enter).
+        self._outside_seen: set[tuple[str, int, str]] = set()
         # Seconds of continuous "outside" required before emitting zone_exit.
         self.exit_hysteresis_sec = max(0.0, float(exit_hysteresis_sec))
         # Coalesce a new track_id enter with a nearby *stale* / recent-leave presence.
@@ -89,7 +95,10 @@ class ZonePresenceTracker:
             existing = self._states.get(key)
             if existing is None:
                 entered_at = at
-                emit_enter = True
+                # Default: first observation inside is NOT a boundary crossing.
+                emit_enter = False
+                emit_appeared = True
+                crossed = False
                 donor_key = self._find_absorbable_presence(
                     camera_id=camera_id,
                     zone_id=zone_id,
@@ -101,7 +110,8 @@ class ZonePresenceTracker:
                 if donor_key is not None:
                     donor = self._states.pop(donor_key)
                     entered_at = donor.entered_at
-                    emit_enter = False
+                    emit_appeared = False
+                    crossed = donor.crossed_boundary
                 elif self._matches_recent_leave(
                     camera_id=camera_id,
                     zone_id=zone_id,
@@ -109,7 +119,18 @@ class ZonePresenceTracker:
                     point=point,
                     at=at,
                 ):
-                    emit_enter = False
+                    # Fragment re-acquire after leave — treat as continued presence.
+                    emit_appeared = False
+                    crossed = True
+                elif self._had_outside_observation(
+                    camera_id=camera_id,
+                    track_id=track_id,
+                    zone_id=zone_id,
+                ):
+                    # Confirmed outside → inside = physical enter.
+                    emit_enter = True
+                    emit_appeared = False
+                    crossed = True
 
                 state = PresenceState(
                     entered_at=entered_at,
@@ -118,6 +139,8 @@ class ZonePresenceTracker:
                     dwell_fired=False,
                     outside_since=None,
                     last_point=point,
+                    crossed_boundary=crossed,
+                    membership="inside" if not emit_enter else "entering",
                 )
                 self._states[key] = state
                 if emit_enter:
@@ -129,6 +152,19 @@ class ZonePresenceTracker:
                             duration_seconds=0.0,
                             entered_at=at,
                             occurrence_id=occ,
+                            membership="entering",
+                        )
+                    )
+                elif emit_appeared:
+                    occ = f"appeared:{camera_id}:{track_id}:{zone_id}:{at.isoformat()}"
+                    events.append(
+                        ZoneTransition(
+                            kind="appeared_inside",
+                            zone_id=zone_id,
+                            duration_seconds=0.0,
+                            entered_at=at,
+                            occurrence_id=occ,
+                            membership="inside",
                         )
                     )
             else:
@@ -136,11 +172,13 @@ class ZonePresenceTracker:
                 existing.last_seen_at = at
                 existing.object_class = object_class
                 existing.outside_since = None
+                existing.membership = "inside"
                 if point is not None:
                     existing.last_point = point
 
             state = self._states[key]
             duration = max(0.0, (at - state.entered_at).total_seconds())
+            # Presence alerts remain eligible for appeared_inside sessions.
             events.append(
                 ZoneTransition(
                     kind="zone_presence",
@@ -148,6 +186,7 @@ class ZonePresenceTracker:
                     duration_seconds=duration,
                     entered_at=state.entered_at,
                     occurrence_id=f"presence:{camera_id}:{track_id}:{zone_id}",
+                    membership="inside",
                 )
             )
             if (
@@ -173,12 +212,14 @@ class ZonePresenceTracker:
             return events
 
         # outside
+        self._outside_seen.add((camera_id, track_id, zone_id))
         existing = self._states.get(key)
         if existing is None:
             return events
 
         if point is not None:
             existing.last_point = point
+        existing.membership = "exiting"
 
         if self.exit_hysteresis_sec <= 0:
             del self._states[key]
@@ -258,9 +299,9 @@ class ZonePresenceTracker:
     ) -> list[tuple[int, str, ZoneTransition]]:
         """Close presences not refreshed for more than ``max_gap_sec``.
 
-        Returns (track_id, object_class, zone_exit transition) tuples. The exit time is
-        the last time the track was actually seen — not ``now`` — so dwell durations stay
-        honest. ``max_gap_sec < 0`` flushes every presence for the camera.
+        Tracking loss without a confirmed outside observation emits ``track_lost``
+        (not ``zone_exit``). Pending exit hysteresis that already observed outside
+        still completes as ``zone_exit``. ``max_gap_sec < 0`` flushes the camera.
         """
         closed: list[tuple[int, str, ZoneTransition]] = []
         for key in list(self._states.keys()):
@@ -275,25 +316,34 @@ class ZonePresenceTracker:
                 continue
             del self._states[key]
             at = state.outside_since or state.last_seen_at
-            self._record_leave(
-                camera_id=camera_id,
-                zone_id=zone_id,
-                track_id=track_id,
-                object_class=state.object_class,
-                left_at=at,
-                point=state.last_point,
-            )
             duration = max(0.0, (at - state.entered_at).total_seconds())
+            if state.outside_since is not None:
+                self._record_leave(
+                    camera_id=camera_id,
+                    zone_id=zone_id,
+                    track_id=track_id,
+                    object_class=state.object_class,
+                    left_at=at,
+                    point=state.last_point,
+                )
+                kind = "zone_exit"
+                occ = f"exit:{camera_id}:{track_id}:{zone_id}:{at.isoformat()}"
+                membership = "outside"
+            else:
+                kind = "track_lost"
+                occ = f"lost:{camera_id}:{track_id}:{zone_id}:{at.isoformat()}"
+                membership = "temporarily_unobserved"
             closed.append(
                 (
                     track_id,
                     state.object_class,
                     ZoneTransition(
-                        kind="zone_exit",
+                        kind=kind,
                         zone_id=zone_id,
                         duration_seconds=duration,
                         entered_at=state.entered_at,
-                        occurrence_id=f"exit:{camera_id}:{track_id}:{zone_id}:{at.isoformat()}",
+                        occurrence_id=occ,
+                        membership=membership,
                     ),
                 )
             )
@@ -305,10 +355,15 @@ class ZonePresenceTracker:
     def clear(self) -> None:
         self._states.clear()
         self._recent_leaves.clear()
+        self._outside_seen.clear()
 
     def clear_camera(self, camera_id: str) -> None:
         self._states = {k: v for k, v in self._states.items() if k[0] != camera_id}
         self._recent_leaves = {k: v for k, v in self._recent_leaves.items() if k[0] != camera_id}
+        self._outside_seen = {k for k in self._outside_seen if k[0] != camera_id}
+
+    def _had_outside_observation(self, *, camera_id: str, track_id: int, zone_id: str) -> bool:
+        return (camera_id, track_id, zone_id) in self._outside_seen
 
     def _point_near(
         self,

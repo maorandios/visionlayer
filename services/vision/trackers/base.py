@@ -14,6 +14,11 @@ class TrackedDetection:
     confidence: float
     bbox: tuple[float, float, float, float]
     track_id: int
+    raw_class: str | None = None
+    stabilized_class: str | None = None
+    object_family: str | None = None
+    tracking_state: str = "tracked"
+    observed: bool = True  # False for pure predictions (must not confirm spatial events)
 
 
 class Tracker(Protocol):

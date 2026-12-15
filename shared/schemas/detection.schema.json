@@ -75,6 +75,27 @@
       "type": "string",
       "enum": ["mock", "dev", "deepstream", "hailo", "development_video", "rtsp"],
       "description": "Vision backend identity."
+    },
+    "object_family": {
+      "type": ["string", "null"],
+      "enum": ["PERSON", "VEHICLE", null],
+      "description": "Object family derived from detailed class. Additive; does not replace class."
+    },
+    "raw_class": {
+      "type": ["string", "null"],
+      "description": "Latest raw detector class before temporal stabilization."
+    },
+    "stabilized_class": {
+      "type": ["string", "null"],
+      "description": "Temporally stabilized detailed class used by product filters."
+    },
+    "tracking_state": {
+      "type": ["string", "null"],
+      "description": "Tracker state: tracked | lost | removed."
+    },
+    "observed": {
+      "type": ["boolean", "null"],
+      "description": "False when the box is prediction-only; must not confirm spatial events."
     }
   }
 }

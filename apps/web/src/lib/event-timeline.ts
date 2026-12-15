@@ -134,9 +134,9 @@ export function formatDurationHe(seconds: number): string {
   return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")} דקות`;
 }
 
+/** Neutral fallback — never imply כניסה/יציאה from a_to_b alone (line labels own that meaning). */
 export function directionLabelHe(dir: string | null | undefined): string | null {
   if (!dir || dir === "any") return null;
-  if (dir === "a_to_b") return "כניסה";
-  if (dir === "b_to_a") return "יציאה";
+  if (dir === "a_to_b" || dir === "b_to_a") return "לפי כיוון החצייה";
   return null;
 }

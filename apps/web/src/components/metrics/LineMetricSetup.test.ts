@@ -40,6 +40,11 @@ describe("LineMetricSetup UX contract", () => {
     expect(setupSrc).toContain("selectArrow");
   });
 
+  it("rule crossing does not silently default direction to any", () => {
+    expect(setupSrc).toContain('variant === "rule"');
+    expect(setupSrc).toMatch(/variant === "rule"[\s\S]*?setDirection\(null\)/);
+  });
+
   it("removes endpoint numbers by default from LineEditor", () => {
     expect(editorSrc).toContain("showPointNumbers = false");
   });

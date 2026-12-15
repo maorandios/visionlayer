@@ -30,11 +30,19 @@ describe("line direction geometry", () => {
     expect(d.left.x * 1 + d.left.y * 1).toBeCloseTo(0, 5);
   });
 
-  it("maps arrow sides to a_to_b / b_to_a", () => {
-    expect(arrowDirection("left")).toBe("a_to_b");
-    expect(arrowDirection("right")).toBe("b_to_a");
-    expect(sideForDirection("a_to_b")).toBe("left");
-    expect(sideForDirection("b_to_a")).toBe("right");
+  it("maps arrow toward a side to the matching backend crossing", () => {
+    // Toward left (+) side ⇒ arrive on left ⇒ b_to_a; toward right (−) ⇒ a_to_b.
+    expect(arrowDirection("left")).toBe("b_to_a");
+    expect(arrowDirection("right")).toBe("a_to_b");
+    expect(sideForDirection("a_to_b")).toBe("right");
+    expect(sideForDirection("b_to_a")).toBe("left");
+  });
+
+  it("horizontal L→R: down arrow (left/+y) counts traffic moving down", () => {
+    // Screen y↓: left of A→B=(+x) points +y (down). Selecting that arrow ⇒ b_to_a.
+    const h = perpendicularUnit({ x: 0, y: 100 }, { x: 200, y: 100 });
+    expect(h.left.y).toBeGreaterThan(0);
+    expect(arrowDirection("left")).toBe("b_to_a");
   });
 
   it("lays out two arrows for any angle", () => {

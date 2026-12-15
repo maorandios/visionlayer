@@ -121,6 +121,8 @@ class LiveCameraWorker:
         self._last_overlay_seq: int | None = None
         self._last_overlay_bgr: np.ndarray | None = None
         self._last_overlay_mono: float = 0.0
+        # Developer spatial diagnostics for the same analyzed frame as boxes.
+        self._last_spatial_diag: dict[str, Any] = {}
 
         # preview rate-limit cache
         self._pv_lock = threading.Lock()
@@ -522,6 +524,10 @@ class LiveCameraManager:
             allow_stale_expiry=True,
             emit_exit_rules=False,
         )
+        try:
+            worker._last_spatial_diag = self._build_spatial_diag(worker, frame, res)
+        except Exception:
+            logger.exception("spatial_diag_build_failed camera=%s", worker.camera_id)
         if not ids:
             return 0
         img = frame.packet.image_bgr
@@ -554,6 +560,56 @@ class LiveCameraManager:
                 worker.last_event_at = time.time()
                 worker.event_latency.add((time.monotonic() - frame.mono) * 1000.0)
         return len(rows)
+
+    def _build_spatial_diag(self, worker: LiveCameraWorker, frame, res) -> dict[str, Any]:
+        """Developer-only spatial overlay payload aligned to the analyzed frame."""
+        from app.domain.spatial.reference_point import build_reference
+
+        w = int(getattr(res, "width", 0) or 0)
+        h = int(getattr(res, "height", 0) or 0)
+        tracks: list[dict[str, Any]] = []
+        for b in getattr(res, "boxes", None) or worker._last_boxes or []:
+            bbox = b.get("bbox")
+            cls = str(b.get("class") or "")
+            entry: dict[str, Any] = {
+                "track_id": b.get("track_id"),
+                "class": cls,
+                "raw_class": b.get("raw_class") or cls,
+                "object_family": b.get("object_family"),
+                "confidence": b.get("confidence"),
+                "bbox": bbox,
+            }
+            if bbox and len(bbox) == 4 and w > 0 and h > 0:
+                tid = int(b.get("track_id") or -1)
+                prev = self.pipeline._ref_prev.get((worker.camera_id, tid))
+                ref = build_reference(bbox, (w, h), object_class=cls, previous_stabilized=prev)
+                traj = self.pipeline.trajectories.get(worker.camera_id, tid)
+                entry["raw_point"] = ref.raw
+                entry["stabilized_point"] = ref.stabilized
+                entry["trajectory"] = list(traj.recent_points(10)) if traj else [ref.stabilized]
+            tracks.append(entry)
+
+        pipe_diag = getattr(self.pipeline, "last_diagnostics", {}) or {}
+        crossings = [
+            {
+                "line_id": getattr(ev, "line_id", None),
+                "track_id": getattr(ev, "track_id", None),
+                "direction": getattr(ev, "direction", None),
+                "intersection": getattr(ev, "intersection_point", None),
+                "point": getattr(ev, "point", None),
+            }
+            for ev in getattr(self.pipeline, "_last_batch_spatial", []) or []
+            if getattr(ev, "kind", None) == "line_cross"
+        ]
+        # Prefer intersections from recent diagnostics payload if present
+        return {
+            "frame_seq": int(getattr(frame.packet, "frame_index", 0) or 0),
+            "frame_size": [w, h],
+            "wall_time_unix": getattr(res, "wall_time_unix", None),
+            "tracks": tracks,
+            "rejections": list(pipe_diag.get("rejections") or [])[-20:],
+            "confirmed_crossings": crossings[-20:],
+        }
 
 
 def _write_event_snapshot(event_id: str, img: np.ndarray, bbox: list[float] | None, label: str | None) -> bool:

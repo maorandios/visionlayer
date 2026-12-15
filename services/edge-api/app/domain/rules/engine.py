@@ -10,6 +10,7 @@ from app.domain.counters import compare_threshold
 from app.domain.rules.schedule import is_within_schedule
 from app.domain.spatial import SpatialEvent
 from app.domain.spatial.lines import direction_matches
+from app.domain.vision_taxonomy import class_matches_filter, family_of
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +62,9 @@ class DetectionContext:
     # Running unique counts keyed by counter_key (filled by pipeline for count rules)
     counter_values: dict[str, int] | None = None
     threshold_fires: dict[str, dict[str, Any]] | None = None
+    object_family: str | None = None
+    stabilized_class: str | None = None
+    raw_class: str | None = None
 
 
 _CLASS_HE = {
@@ -159,8 +163,12 @@ def _base_gate(rule: RuleSnapshot, ctx: DetectionContext) -> bool:
     if not rule.actions:
         return False
     conditions = rule.conditions
-    object_classes = conditions.get("object_classes") or []
-    if object_classes and ctx.object_class not in object_classes:
+    # Detailed-class + optional family filters (family never expands a car-only list).
+    if not class_matches_filter(
+        ctx.stabilized_class or ctx.object_class,
+        object_classes=conditions.get("object_classes") or [],
+        object_families=conditions.get("object_families") or [],
+    ):
         return False
     camera_id = conditions.get("camera_id")
     if camera_id and camera_id != ctx.camera_id:

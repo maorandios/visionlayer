@@ -188,6 +188,24 @@ export const api = {
       if (!res.ok) throw await parseError(res);
       return res.blob();
     },
+    /** Developer-only spatial diagnostics for the last analyzed live frame. */
+    liveSpatialDiagnostics(token: string, id: string) {
+      return request<{
+        frame_seq?: number;
+        frame_size?: number[];
+        tracks?: Array<Record<string, unknown>>;
+        rejections?: Array<Record<string, unknown>>;
+        confirmed_crossings?: Array<Record<string, unknown>>;
+        zones?: Array<{ id: string; name: string; points: number[][] }>;
+        lines?: Array<{
+          id: string;
+          name: string;
+          points: number[][];
+          label_a_to_b?: string | null;
+          label_b_to_a?: string | null;
+        }>;
+      }>(`/api/v1/cameras/${id}/live/spatial-diagnostics`, {}, token);
+    },
     aiTest(token: string, id: string) {
       return request<{
         run_id: string;

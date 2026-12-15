@@ -38,7 +38,7 @@ function rule(partial: Partial<Rule["conditions"]>, extra: Partial<Rule> = {}): 
 describe("describeRule", () => {
   it("line crossing reads like a sentence with direction", () => {
     const d = describeRule(rule({ trigger: "line_cross", line_id: "l_1", direction: "a_to_b" }), names);
-    expect(d.when).toBe('רכב חוצה את "שער A" בכיוון כניסה');
+    expect(d.when).toBe('רכב חוצה את "שער A" בכיוון החץ שנבחר');
     expect(d.where).toBe("חניון ראשי");
     expect(d.action).toBe("שליחת התראה ויצירת אירוע");
     expect(d.triggerKind).toBe("line");
@@ -135,7 +135,7 @@ describe("describeRule", () => {
       rule({ trigger: "line_cross", line_id: "l_1", direction: "a_to_b", object_classes: ["truck"] }, { actions: [{ type: "create_event" }] }),
       names,
     );
-    expect(s).toBe('כאשר משאית חוצה את "שער A" בכיוון כניסה במצלמת "חניון ראשי" — צור אירוע.');
+    expect(s).toBe('כאשר משאית חוצה את "שער A" בכיוון החץ שנבחר במצלמת "חניון ראשי" — צור אירוע.');
   });
 
   it("'detected' sentence folds the camera into the verb", () => {
@@ -167,7 +167,7 @@ describe("operational Rules list helpers", () => {
       rule({ trigger: "line_cross", line_id: "l_1", direction: "a_to_b", object_classes: ["car", "truck", "bus", "motorcycle"] }),
       names,
     );
-    expect(line).toBe("רכב · כניסה · שער A");
+    expect(line).toBe("רכב · החץ שנבחר · שער A");
     expect(line).not.toMatch(/a_to_b|line_cross|trigger|operator|aggregation/);
 
     const dwell = ruleContextLine(

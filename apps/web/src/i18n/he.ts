@@ -311,6 +311,7 @@ export const he = {
   liveStartAnalysis: "הפעלת ניתוח",
   liveStopAnalysis: "עצירת ניתוח",
   liveOverlayToggle: "הצגת זיהויים",
+  liveSpatialDiagToggle: "אבחון מרחבי (מפתחים)",
   liveNoFrame: "ממתין לתמונה מהמצלמה...",
   liveClipsNote: "בשידור חי נשמרת תמונה בלבד לכל אירוע (ללא קליפ).",
   cameraPickVideo: "בחר סרטון קיים",

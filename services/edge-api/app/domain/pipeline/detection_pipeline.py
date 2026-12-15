@@ -24,7 +24,9 @@ from app.domain.rules.engine import (
 from app.domain.rules.tracker import ZonePresenceTracker
 from app.domain.spatial import SpatialEvent
 from app.domain.spatial.line_tracker import LineCrossingTracker
-from app.domain.spatial.lines import detection_point_normalized
+from app.domain.spatial.reference_point import build_reference
+from app.domain.spatial.trajectory import TrajectoryStore
+from app.domain.vision_taxonomy import class_matches_filter, family_of
 from app.domain.zones.geometry import detection_in_zone
 
 logger = logging.getLogger(__name__)
@@ -82,9 +84,14 @@ class DetectionPipeline:
         self.line_tracker = line_tracker or LineCrossingTracker()
         self.counters = counters or CounterStore()
         self.metrics = metrics or MetricsEngine()
+        self.trajectories = TrajectoryStore()
         self.stale_track_gap_sec = stale_track_gap_sec
         # Cross-chunk once_per_track dedupe for progressive Video Lab evaluation.
         self._run_fired: dict[str, set[str]] = {}
+        self._ref_prev: dict[tuple[str, int], tuple[float, float]] = {}
+        self._spatial_seen: set[str] = set()
+        self._last_batch_spatial: list[SpatialEvent] = []
+        self.last_diagnostics: dict[str, Any] = {}
 
     def clear_run_dedupe(self, analysis_run_id: str | None = None) -> None:
         if analysis_run_id is None:
@@ -193,14 +200,23 @@ class DetectionPipeline:
             observations: list[TrackObservation] = []
             last_at: datetime | None = None
 
+            frame_rejections: list[dict[str, Any]] = []
             for detection in valid:
                 if str(detection.get("camera_id")) != camera_id:
                     continue
-                object_class = str(detection["class"])
+                object_class = str(
+                    detection.get("stabilized_class") or detection["class"]
+                )
+                raw_class = str(detection.get("raw_class") or detection["class"])
+                object_family = detection.get("object_family") or family_of(object_class)
+                observed = detection.get("observed")
+                if observed is None:
+                    observed = True
                 track_id = detection.get("track_id")
                 bbox = detection["bbox"]
                 frame_size = detection.get("frame_size") or [1920, 1080]
                 confidence = float(detection.get("confidence") or 0)
+                frame_seq = detection.get("frame_index")
                 at = _to_datetime(detection["timestamp"])
                 if track_id is None:
                     continue
@@ -219,10 +235,34 @@ class DetectionPipeline:
                 zone_durations: dict[str, float] = {}
                 spatial: list[SpatialEvent] = []
 
+                ref_key = (camera_id, track_id_int)
                 try:
-                    point = detection_point_normalized(bbox, frame_size)
+                    ref = build_reference(
+                        bbox,
+                        frame_size,
+                        object_class=object_class,
+                        previous_stabilized=self._ref_prev.get(ref_key),
+                    )
+                    point = ref.stabilized
+                    raw_point = ref.raw
+                    self._ref_prev[ref_key] = point
                 except ValueError:
                     point = None
+                    raw_point = None
+                    ref = None
+
+                traj_pts: tuple[tuple[float, float], ...] = ()
+                if point is not None and observed:
+                    traj = self.trajectories.observe(
+                        camera_id=camera_id,
+                        track_id=track_id_int,
+                        raw=raw_point or point,
+                        stabilized=point,
+                        at=at,
+                        frame_seq=int(frame_seq) if frame_seq is not None else None,
+                        valid=True,
+                    )
+                    traj_pts = tuple(traj.recent_points(8))
 
                 for zone in enabled_zones:
                     inside = detection_in_zone(bbox, frame_size, zone.points_json)
@@ -241,6 +281,17 @@ class DetectionPipeline:
                         if tr.kind == "zone_presence":
                             active_zone_ids.add(zone.id)
                             zone_durations[zone.id] = tr.duration_seconds
+                        if tr.occurrence_id and tr.occurrence_id in self._spatial_seen:
+                            continue
+                        if tr.occurrence_id:
+                            self._spatial_seen.add(tr.occurrence_id)
+                        confirm = None
+                        if tr.kind == "zone_enter":
+                            confirm = "outside_to_inside"
+                        elif tr.kind == "appeared_inside":
+                            confirm = "first_observation_inside"
+                        elif tr.kind == "track_lost":
+                            confirm = "tracking_loss_without_exit"
                         spatial.append(
                             SpatialEvent(
                                 kind=tr.kind,  # type: ignore[arg-type]
@@ -253,6 +304,18 @@ class DetectionPipeline:
                                 duration_seconds=tr.duration_seconds,
                                 occurrence_id=tr.occurrence_id,
                                 point=point,
+                                object_family=object_family if isinstance(object_family, str) else None,
+                                stabilized_class=object_class,
+                                raw_class=raw_class,
+                                geometry_id=zone.id,
+                                geometry_snapshot=list(zone.points_json or [])
+                                if isinstance(zone.points_json, list)
+                                else None,
+                                frame_seq=int(frame_seq) if frame_seq is not None else None,
+                                trajectory=traj_pts,
+                                observation_valid=bool(observed),
+                                confirmation_reason=confirm,
+                                geometry_kind=ref.geometry_kind if ref else "estimated",
                             )
                         )
 
@@ -265,24 +328,58 @@ class DetectionPipeline:
                             points=list(ln.points_json or []),
                             point=point,
                             at=at,
+                            observed=bool(observed),
                         )
-                        if cross is not None:
-                            spatial.append(
-                                SpatialEvent(
-                                    kind="line_cross",
-                                    camera_id=camera_id,
-                                    track_id=track_id_int,
-                                    object_class=object_class,
-                                    confidence=confidence,
-                                    timestamp=at,
-                                    line_id=cross.line_id,
-                                    direction=cross.direction,
-                                    point=cross.point,
-                                    occurrence_id=cross.occurrence_id,
-                                )
+                        for rej in self.line_tracker.last_rejections:
+                            frame_rejections.append(
+                                {
+                                    "line_id": rej.line_id,
+                                    "track_id": track_id_int,
+                                    "reason": rej.rejection_reason,
+                                    "point": rej.point,
+                                    "prev_point": rej.prev_point,
+                                    "direction": rej.direction,
+                                    "frame_seq": frame_seq,
+                                }
                             )
+                        if cross is None:
+                            continue
+                        if cross.occurrence_id in self._spatial_seen:
+                            continue
+                        self._spatial_seen.add(cross.occurrence_id)
+                        spatial.append(
+                            SpatialEvent(
+                                kind="line_cross",
+                                camera_id=camera_id,
+                                track_id=track_id_int,
+                                object_class=object_class,
+                                confidence=confidence,
+                                timestamp=at,
+                                line_id=cross.line_id,
+                                direction=cross.direction,
+                                point=cross.point,
+                                occurrence_id=cross.occurrence_id,
+                                object_family=object_family if isinstance(object_family, str) else None,
+                                stabilized_class=object_class,
+                                raw_class=raw_class,
+                                geometry_id=ln.id,
+                                geometry_snapshot=list(ln.points_json or []),
+                                frame_seq=int(frame_seq) if frame_seq is not None else None,
+                                prev_point=cross.prev_point,
+                                intersection_point=cross.intersection,
+                                trajectory=traj_pts,
+                                observation_valid=bool(observed),
+                                confirmation_reason="finite_segment_intersection",
+                                geometry_kind=ref.geometry_kind if ref else "estimated",
+                            )
+                        )
 
                 all_spatial.extend(spatial)
+                self.last_diagnostics = {
+                    "camera_id": camera_id,
+                    "rejections": frame_rejections[-50:],
+                    "spatial_count": len(all_spatial),
+                }
 
                 # Update unique counters for count_threshold rules when a relevant spatial event fires
                 threshold_fires: dict[str, dict[str, Any]] = {}
@@ -315,9 +412,12 @@ class DetectionPipeline:
                                 break
                     if not relevant:
                         continue
-                    if rule.conditions.get("object_classes"):
-                        if object_class not in rule.conditions["object_classes"]:
-                            continue
+                    if not class_matches_filter(
+                        object_class,
+                        object_classes=rule.conditions.get("object_classes") or [],
+                        object_families=rule.conditions.get("object_families") or [],
+                    ):
+                        continue
                     if rule.conditions.get("camera_id") and rule.conditions["camera_id"] != camera_id:
                         continue
 
@@ -335,6 +435,9 @@ class DetectionPipeline:
                         zone_durations={},
                         camera_enabled=True,
                         enabled_zone_ids=frozenset(),
+                        object_family=object_family if isinstance(object_family, str) else None,
+                        stabilized_class=object_class,
+                        raw_class=raw_class,
                     ))
                     _count, fire = self.counters.observe(
                         key=key,
@@ -366,6 +469,9 @@ class DetectionPipeline:
                     line_names=line_names,
                     spatial_events=tuple(spatial),
                     threshold_fires=threshold_fires or None,
+                    object_family=object_family if isinstance(object_family, str) else None,
+                    stabilized_class=object_class,
+                    raw_class=raw_class,
                 )
                 matches = evaluate_rules(snaps, ctx)
 
@@ -378,6 +484,12 @@ class DetectionPipeline:
 
                     event_id = f"evt_{uuid.uuid4().hex[:12]}"
                     video_ts = detection.get("video_timestamp_sec")
+                    matching_spatial = next(
+                        (s for s in spatial if s.kind == match.spatial_event or (
+                            match.line_id and s.line_id == match.line_id and s.kind == "line_cross"
+                        )),
+                        None,
+                    )
                     payload: dict[str, Any] = {
                         "detection": detection,
                         "duration_seconds": match.duration_seconds,
@@ -385,7 +497,16 @@ class DetectionPipeline:
                         "actions": actions_by_rule.get(match.rule_id, []),
                         "spatial_event": match.spatial_event,
                         "track_id": track_id_int,
+                        "object_family": object_family,
+                        "stabilized_class": object_class,
+                        "raw_class": raw_class,
                     }
+                    if matching_spatial is not None:
+                        payload["spatial_diagnostic"] = matching_spatial.diagnostic_dict()
+                        if matching_spatial.intersection_point:
+                            payload["intersection_point"] = matching_spatial.intersection_point
+                        if matching_spatial.prev_point:
+                            payload["prev_point"] = matching_spatial.prev_point
                     if video_ts is not None:
                         payload["video_timestamp_sec"] = video_ts
                     if match.zone_id:
@@ -442,8 +563,9 @@ class DetectionPipeline:
             if last_at is not None:
                 for tid, cls, tr in closed:
                     exit_at = tr.entered_at + timedelta(seconds=tr.duration_seconds)
+                    kind = tr.kind if tr.kind in ("zone_exit", "track_lost") else "zone_exit"
                     spat = SpatialEvent(
-                        kind="zone_exit",
+                        kind=kind,  # type: ignore[arg-type]
                         camera_id=camera_id,
                         track_id=int(tid),
                         object_class=cls,
@@ -452,11 +574,19 @@ class DetectionPipeline:
                         zone_id=tr.zone_id,
                         duration_seconds=tr.duration_seconds,
                         occurrence_id=tr.occurrence_id,
+                        object_family=family_of(cls),
+                        stabilized_class=cls,
+                        confirmation_reason=(
+                            "tracking_loss_without_exit"
+                            if kind == "track_lost"
+                            else "inside_to_outside"
+                        ),
                     )
                     all_spatial.append(spat)
 
-                    # Metrics always receive synthetic exits; product alerts only when enabled.
-                    if not emit_exit_rules:
+                    # Metrics: only confirmed zone_exit counts as exit (not track_lost).
+                    # Product alerts only when enabled and kind is zone_exit.
+                    if not emit_exit_rules or kind != "zone_exit":
                         continue
 
                     snaps = _snapshots()
@@ -471,9 +601,12 @@ class DetectionPipeline:
                             continue
                         if rule.conditions.get("zone_id") != tr.zone_id:
                             continue
-                        if rule.conditions.get("object_classes"):
-                            if cls not in rule.conditions["object_classes"]:
-                                continue
+                        if not class_matches_filter(
+                            cls,
+                            object_classes=rule.conditions.get("object_classes") or [],
+                            object_families=rule.conditions.get("object_families") or [],
+                        ):
+                            continue
                         if rule.conditions.get("camera_id") and rule.conditions["camera_id"] != camera_id:
                             continue
                         thr = agg.get("threshold")
@@ -491,6 +624,8 @@ class DetectionPipeline:
                                 zone_durations={},
                                 camera_enabled=True,
                                 enabled_zone_ids=enabled_zone_ids,
+                                object_family=family_of(cls),
+                                stabilized_class=cls,
                             ),
                         )
                         _count, fire = self.counters.observe(
@@ -596,6 +731,7 @@ class DetectionPipeline:
                 logger.exception("metrics_ingest_failed camera=%s scope=%s", camera_id, metrics_scope)
 
             await session.commit()
+            self._last_batch_spatial = list(all_spatial)
             if created_ids:
                 logger.info(
                     "batch_events_created camera=%s detections=%s events=%s once_per_track=%s",
@@ -638,9 +774,10 @@ class DetectionPipeline:
         # flush_camera already ran — closed_preview has the exits
         for tid, cls, tr in closed_preview:
             exit_at = tr.entered_at + timedelta(seconds=tr.duration_seconds)
+            kind = tr.kind if tr.kind in ("zone_exit", "track_lost") else "zone_exit"
             all_spatial.append(
                 SpatialEvent(
-                    kind="zone_exit",
+                    kind=kind,  # type: ignore[arg-type]
                     camera_id=camera_id,
                     track_id=int(tid),
                     object_class=cls,

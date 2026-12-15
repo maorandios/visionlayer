@@ -202,19 +202,33 @@ class ByteTrackerCore:
         return tid
 
     def update(
-        self, boxes_xyxy: np.ndarray, scores: np.ndarray, class_name: str
+        self,
+        boxes_xyxy: np.ndarray,
+        scores: np.ndarray,
+        class_name: str | list[str] | tuple[str, ...] = "object",
     ) -> list[STrack]:
+        """Associate detections. ``class_name`` may be a single label or per-det list."""
         self.frame_id += 1
         if boxes_xyxy.size == 0:
             boxes_xyxy = np.zeros((0, 4), dtype=np.float32)
             scores = np.zeros((0,), dtype=np.float32)
 
+        n = int(boxes_xyxy.shape[0])
+        if isinstance(class_name, str):
+            class_names = [class_name] * n
+        else:
+            class_names = [str(c) for c in class_name]
+            if len(class_names) != n:
+                raise ValueError("class_name list length must match detections")
+
         high_mask = scores > self.config.track_activation_threshold
         low_mask = (scores > self.config.min_confidence) & (~high_mask)
         dets_high = boxes_xyxy[high_mask]
         scores_high = scores[high_mask]
+        names_high = [class_names[i] for i, m in enumerate(high_mask) if m]
         dets_low = boxes_xyxy[low_mask]
         scores_low = scores[low_mask]
+        names_low = [class_names[i] for i, m in enumerate(low_mask) if m]
 
         # Predict all existing tracks
         for t in self.tracked + self.lost:
@@ -227,7 +241,9 @@ class ByteTrackerCore:
         matched_ids: set[int] = set()
         for it, idet in matches_h:
             track = track_pool[it]
-            self._apply_detection(track, dets_high[idet], float(scores_high[idet]))
+            self._apply_detection(
+                track, dets_high[idet], float(scores_high[idet]), names_high[idet]
+            )
             matched_ids.add(track.track_id)
 
         # Stage-2: remaining tracked (not lost-only) vs low-score dets
@@ -239,7 +255,9 @@ class ByteTrackerCore:
         matches_l, u_tr_l, _u_det_l = self._associate(rem_tracks, dets_low, self.config.match_threshold)
         for it, idet in matches_l:
             track = rem_tracks[it]
-            self._apply_detection(track, dets_low[idet], float(scores_low[idet]))
+            self._apply_detection(
+                track, dets_low[idet], float(scores_low[idet]), names_low[idet]
+            )
             matched_ids.add(track.track_id)
 
         # Mark unmatched as lost / bump time_since_update
@@ -257,7 +275,7 @@ class ByteTrackerCore:
             tid = self._alloc_id()
             tr = STrack(
                 track_id=tid,
-                class_name=class_name,
+                class_name=names_high[idet],
                 mean=mean,
                 covariance=cov,
                 score=float(scores_high[idet]),
@@ -294,7 +312,13 @@ class ByteTrackerCore:
         self.lost = new_lost
         return list(self.tracked)
 
-    def _apply_detection(self, track: STrack, box: np.ndarray, score: float) -> None:
+    def _apply_detection(
+        self,
+        track: STrack,
+        box: np.ndarray,
+        score: float,
+        class_name: str | None = None,
+    ) -> None:
         mean, cov = self.kf.update(track.mean, track.covariance, xyxy_to_xyah(box))
         track.mean = mean
         track.covariance = cov
@@ -303,6 +327,9 @@ class ByteTrackerCore:
         track.time_since_update = 0
         track.state = "tracked"
         track.frames_seen += 1
+        if class_name:
+            # Raw observation label; adapter may stabilize separately.
+            track.class_name = str(class_name)
 
     def _associate(
         self,
