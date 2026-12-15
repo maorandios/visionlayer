@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from app.core.config import get_settings
 from app.core.deps import CurrentUser, get_current_user
@@ -23,9 +23,11 @@ def _require_dev() -> None:
 
 
 @router.get("/runtime")
-async def get_runtime(_user: CurrentUser = Depends(get_current_user)) -> dict[str, Any]:
+async def get_runtime(request: Request, _user: CurrentUser = Depends(get_current_user)) -> dict[str, Any]:
     _require_dev()
     out = runtime_diagnostics()
+    manager = getattr(request.app.state, "live_manager", None)
+    out["live_cameras"] = manager.diagnostics() if manager is not None else []
     out["resource_guards"] = guard_status()
     # Vector store status without crashing if locked/unreachable (no credentials exposed)
     try:

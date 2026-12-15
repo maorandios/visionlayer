@@ -28,7 +28,7 @@ track_id
   long occlusion. Product Logic must not assume ByteTrack-specific behavior.
 
 source
-  Backend identity: ``mock`` | ``dev`` | ``development_video`` | ``deepstream`` | ``hailo``.
+  Backend identity: ``mock`` | ``dev`` | ``development_video`` | ``deepstream`` | ``hailo`` | ``rtsp`` (live RTSP source, Phase 3.3).
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from typing import Any
 DETECTION_SCHEMA_VERSION = "1.0"
 DETECTION_TYPE = "detection"
 
-ALLOWED_SOURCES = frozenset({"mock", "dev", "development_video", "deepstream", "hailo"})
+ALLOWED_SOURCES = frozenset({"mock", "dev", "development_video", "deepstream", "hailo", "rtsp"})
 
 # VisionLayer canonical detector class names (product-facing).
 CANONICAL_CLASSES = frozenset({"person", "car", "truck", "bus", "motorcycle", "bicycle"})

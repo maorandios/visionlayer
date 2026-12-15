@@ -31,6 +31,13 @@ from lab_api import run_video_lab_analysis as _dev_analyze
 from pipeline.video_analyzer import AnalysisResult
 from runtime_config import get_vision_runtime_config, resolve_model_order
 from sources.metadata import VideoValidationError, probe_video, validate_upload
+from sources.rtsp_url import (  # noqa: F401  (re-exported for the Product Layer)
+    ParsedRtspUrl,
+    RtspUrlError,
+    mask_rtsp_url,
+    parse_rtsp_url,
+    redact_text,
+)
 
 BACKEND_DEVELOPMENT = "development"
 BACKEND_DEEPSTREAM_REPLAY = "deepstream_replay"
@@ -59,7 +66,7 @@ def vision_capabilities() -> dict[str, Any]:
                 "implemented": True,
                 "detector": "yolox_onnx",
                 "tracker": "bytetrack",
-                "modes": ["uploaded_video"],
+                "modes": ["uploaded_video", "rtsp_live"],
             },
             "deepstream": {
                 "implemented": True,  # replay transport only
@@ -86,11 +93,12 @@ def vision_capabilities() -> dict[str, Any]:
         "supported_classes": sorted(CANONICAL_CLASSES),
         "detection_schema_version": DETECTION_SCHEMA_VERSION,
         "allowed_sources": sorted(ALLOWED_SOURCES),
-        "continuous_stream": False,
+        "continuous_stream": True,
         "notes": (
             "Default AI Test uses analyze_uploaded_video() (YOLOX+ByteTrack). "
+            "Live RTSP (development backend, single camera POC) uses create_live_rtsp_source(). "
             "Set VISION_BACKEND=deepstream_replay + VISION_DEEPSTREAM_FIXTURE for "
-            "JSONL replay. Continuous RTSP / native DeepStream are future work."
+            "JSONL replay. Native DeepStream is future work."
         ),
     }
 
@@ -106,7 +114,7 @@ def vision_health() -> dict[str, Any]:
         "healthy": True,
         "boundary": "services.vision.boundary",
         "active_backend": active,
-        "continuous_stream": False,
+        "continuous_stream": True,
         "runtime": runtime.to_dict() if hasattr(runtime, "to_dict") else {},
         "inference": inference,
     }
@@ -233,6 +241,16 @@ def analyze_detections_batch(
 
 _frame_detector = None
 _frame_detector_key: tuple[Any, ...] | None = None
+_last_forward_passes: int = 1
+_last_tile_info: dict[str, Any] | None = None
+
+
+def get_last_forward_passes() -> int:
+    return max(1, int(_last_forward_passes))
+
+
+def get_last_tile_info() -> dict[str, Any]:
+    return dict(_last_tile_info or {})
 
 
 def detect_objects_in_frame(
@@ -242,18 +260,46 @@ def detect_objects_in_frame(
     target_classes: Collection[str] | None = None,
     model_path: Path | str | None = None,
     prefer_onnx: bool = True,
+    tile_mode: str | None = None,
 ) -> list[dict[str, Any]]:
     """Detect objects on a single BGR frame (original-resolution pixel xyxy).
 
     Product-safe façade around the development YOLOX detector. Returns::
 
         [{"class_name": str, "confidence": float, "bbox": [x1, y1, x2, y2]}, ...]
+
+    When ``VISION_TILE_MODE`` (or ``tile_mode``) is set, runs overlapping tile
+    inference on the original frame and merges boxes before returning.
     """
-    global _frame_detector, _frame_detector_key
+    global _frame_detector, _frame_detector_key, _last_forward_passes, _last_tile_info
     from lab_api import create_detector
 
     classes_key = tuple(sorted(str(c) for c in target_classes)) if target_classes else ()
-    key = (execution_provider or "auto", classes_key, str(model_path or ""), bool(prefer_onnx))
+    try:
+        from runtime_config import get_vision_runtime_config
+
+        rt = get_vision_runtime_config()
+        rt_conf = rt.conf_threshold
+        rt_model = rt.preferred_model
+        rt_person = rt.person_conf
+        rt_tile = rt.tile_mode
+        rt_overlap = rt.tile_overlap
+    except Exception:
+        rt_conf = None
+        rt_model = None
+        rt_person = None
+        rt_tile = "none"
+        rt_overlap = 0.2
+    mode = (tile_mode if tile_mode is not None else rt_tile) or "none"
+    key = (
+        execution_provider or "auto",
+        classes_key,
+        str(model_path or ""),
+        bool(prefer_onnx),
+        rt_conf,
+        rt_model,
+        rt_person,
+    )
     if _frame_detector is None or _frame_detector_key != key:
         _frame_detector = create_detector(
             prefer_onnx=prefer_onnx,
@@ -262,7 +308,28 @@ def detect_objects_in_frame(
             execution_provider=execution_provider,
         )
         _frame_detector_key = key
-    raw = _frame_detector.detect(image_bgr)
+
+    from detectors.tiled_infer import parse_tile_mode, run_tiled_detection
+
+    mode = parse_tile_mode(mode)
+
+    def _detect_crop(img):
+        return list(_frame_detector.detect(img))
+
+    if mode == "none":
+        raw = _detect_crop(image_bgr)
+        _last_forward_passes = 1
+        _last_tile_info = {"mode": "none", "forward_passes": 1, "tiles": 0}
+    else:
+        raw, info = run_tiled_detection(
+            image_bgr,
+            _detect_crop,
+            mode=mode,
+            overlap=float(rt_overlap),
+        )
+        _last_forward_passes = int(info.get("forward_passes") or 1)
+        _last_tile_info = info
+
     out: list[dict[str, Any]] = []
     for d in raw:
         bbox = getattr(d, "bbox", None)
@@ -285,19 +352,58 @@ def get_frame_detector_info() -> dict[str, Any]:
     info = getattr(_frame_detector, "provider_info", None)
     if callable(info):
         info = info()
+    base: dict[str, Any]
     if isinstance(info, dict):
-        return {"status": "loaded", **info}
-    return {
-        "status": "loaded",
-        "name": getattr(_frame_detector, "name", type(_frame_detector).__name__),
-        "supported_classes": list(getattr(_frame_detector, "supported_classes", ()) or ()),
-    }
+        base = {"status": "loaded", **info}
+    else:
+        base = {
+            "status": "loaded",
+            "name": getattr(_frame_detector, "name", type(_frame_detector).__name__),
+            "supported_classes": list(getattr(_frame_detector, "supported_classes", ()) or ()),
+        }
+    base["tile"] = get_last_tile_info()
+    base["last_forward_passes"] = get_last_forward_passes()
+    return base
 
 
 def reset_frame_detector() -> None:
-    global _frame_detector, _frame_detector_key
+    global _frame_detector, _frame_detector_key, _last_forward_passes, _last_tile_info
     _frame_detector = None
     _frame_detector_key = None
+    _last_forward_passes = 1
+    _last_tile_info = None
+
+
+# --- Live RTSP (Phase 3.3) ------------------------------------------------------------------
+
+
+def create_live_rtsp_source(camera_id: str, url: str, **kwargs: Any):
+    """Supervised continuous RTSP source (isolated ffmpeg decoder, watchdog, bounded buffers)."""
+    from sources.rtsp_live import LiveRtspSource
+
+    return LiveRtspSource(camera_id, url, **kwargs)
+
+
+def create_live_frame_processor(camera_id: str, **kwargs: Any):
+    """Per-camera live processor: shared YOLOX session + ByteTrack -> Unified Detections."""
+    from pipeline.live_processor import LiveFrameProcessor
+
+    return LiveFrameProcessor(camera_id, **kwargs)
+
+
+def probe_rtsp_stream(url: str, *, timeout: float = 8.0) -> dict[str, Any]:
+    """Deadline-bounded RTSP connection test. Raises ``RtspProbeError`` (code) on failure."""
+    from sources.rtsp_live import probe_stream
+
+    info = probe_stream(url, timeout=timeout)
+    return {"width": info.width, "height": info.height, "fps": info.fps, "codec": info.codec}
+
+
+def rtsp_tooling() -> dict[str, Any]:
+    from sources.rtsp_live import resolve_ffmpeg, resolve_ffprobe
+
+    ff = resolve_ffmpeg()
+    return {"ffmpeg": bool(ff), "ffprobe": bool(resolve_ffprobe(ff))}
 
 
 __all__ = [
@@ -319,6 +425,15 @@ __all__ = [
     "get_vision_runtime_config",
     "probe_video",
     "reset_frame_detector",
+    "ParsedRtspUrl",
+    "RtspUrlError",
+    "mask_rtsp_url",
+    "parse_rtsp_url",
+    "redact_text",
+    "create_live_frame_processor",
+    "create_live_rtsp_source",
+    "probe_rtsp_stream",
+    "rtsp_tooling",
     "resolve_model_order",
     "validate_detection",
     "validate_detections",

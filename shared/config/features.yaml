@@ -4,7 +4,7 @@
 features:
   simulate_detections: true
   video_lab: true
-  live_video: false
+  live_video: true
   web_push: false
   cloud_sync: false
   skills: false

@@ -27,3 +27,8 @@ coverage/
 *.tsbuildinfo
 apps/web/test-results/
 playwright-report/
+
+# Phase 3.2 - MediaMTX/FFmpeg binaries + runtime state (never commit)
+infra/mediamtx/bin/
+infra/mediamtx/downloads/
+infra/mediamtx/run/

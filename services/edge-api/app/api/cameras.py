@@ -17,7 +17,9 @@ from app.adapters.models import AuditLog, Camera, Line, MetricDefinition, Rule, 
 from app.api.schemas import CameraCreate, CameraResponse, CameraUpdate
 from app.api.video_lab import start_analysis_for_asset
 from app.core.config import get_settings
+from app.api.live import apply_live_state, require_live_enabled
 from app.core.deps import CurrentUser, get_current_user
+from app.domain.live import camera_config as live_config
 from app.core.errors import AppError, NotFoundError, ValidationAppError
 from app.core.ids import new_id
 from app.domain.video_lab import benchmark_store
@@ -27,6 +29,7 @@ router = APIRouter(prefix="/api/v1/cameras", tags=["cameras"])
 
 
 def _to_response(camera: Camera) -> CameraResponse:
+    rtsp = live_config.is_rtsp(camera)
     return CameraResponse(
         id=camera.id,
         name=camera.name,
@@ -35,6 +38,10 @@ def _to_response(camera: Camera) -> CameraResponse:
         status=camera.status,
         created_at=camera.created_at,
         updated_at=camera.updated_at,
+        source_type=live_config.source_type(camera),
+        rtsp_url_masked=live_config.masked_url(camera) if rtsp else None,
+        has_credentials=bool(camera.username_encrypted or camera.password_encrypted),
+        detection_fps=live_config.effective_detection_fps(camera) if rtsp else None,
     )
 
 
@@ -70,12 +77,15 @@ async def list_cameras(
 @router.post("", response_model=CameraResponse, status_code=201)
 async def create_camera(
     body: CameraCreate,
+    request: Request,
     user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> CameraResponse:
     camera_id = body.id or new_id("cam")
     if await db.get(Camera, camera_id) is not None:
         raise ValidationAppError(f"מצלמה עם מזהה {camera_id} כבר קיימת")
+    if body.rtsp_url:
+        require_live_enabled()
 
     now = datetime.now(UTC)
     camera = Camera(
@@ -83,14 +93,26 @@ async def create_camera(
         name=body.name,
         location=body.location,
         enabled=body.enabled,
-        status="unknown",
+        status="offline" if body.rtsp_url else "unknown",
         created_at=now,
         updated_at=now,
     )
+    if body.rtsp_url:
+        live_config.apply_rtsp_config(
+            camera, url=body.rtsp_url, username=body.rtsp_username, password=body.rtsp_password
+        )
+        camera.detection_fps = body.detection_fps
     db.add(camera)
-    await _audit(db, actor=user.username, action="create", entity_id=camera.id, payload={"name": body.name})
+    await _audit(
+        db,
+        actor=user.username,
+        action="create",
+        entity_id=camera.id,
+        payload={"name": body.name, "source": "rtsp" if body.rtsp_url else "other"},
+    )
     await db.commit()
     await db.refresh(camera)
+    await apply_live_state(request, camera)
     return _to_response(camera)
 
 
@@ -115,6 +137,7 @@ async def get_camera_snapshot(
     camera = await db.get(Camera, camera_id)
     if camera is None or not camera.snapshot_path:
         raise NotFoundError("תצוגה מקדימה לא נמצאה")
+    # RTSP cameras: the stored snapshot is the first frame of the latest connection.
     path = Path(camera.snapshot_path)
     if not path.is_file():
         raise NotFoundError("תצוגה מקדימה לא נמצאה")
@@ -125,6 +148,7 @@ async def get_camera_snapshot(
 async def update_camera(
     camera_id: str,
     body: CameraUpdate,
+    request: Request,
     user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> CameraResponse:
@@ -137,22 +161,43 @@ async def update_camera(
         camera.location = body.location
     if body.enabled is not None:
         camera.enabled = body.enabled
+    rtsp_touched = any(
+        v is not None for v in (body.rtsp_url, body.rtsp_username, body.rtsp_password)
+    ) or body.clear_credentials
+    if rtsp_touched:
+        require_live_enabled()
+        if body.rtsp_url is None and not live_config.is_rtsp(camera):
+            raise ValidationAppError("יש להזין כתובת RTSP")
+        live_config.apply_rtsp_config(
+            camera,
+            url=body.rtsp_url,
+            username=body.rtsp_username,
+            password=body.rtsp_password,
+            clear_credentials=body.clear_credentials,
+        )
+    if body.detection_fps is not None:
+        camera.detection_fps = body.detection_fps
     camera.updated_at = datetime.now(UTC)
     await _audit(db, actor=user.username, action="update", entity_id=camera.id)
     await db.commit()
     await db.refresh(camera)
+    await apply_live_state(request, camera)
     return _to_response(camera)
 
 
 @router.delete("/{camera_id}", status_code=204)
 async def delete_camera(
     camera_id: str,
+    request: Request,
     user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     camera = await db.get(Camera, camera_id)
     if camera is None:
         raise NotFoundError("מצלמה לא נמצאה")
+    manager = getattr(request.app.state, "live_manager", None)
+    if manager is not None:
+        await manager.stop_camera(camera_id)  # release the decoder before the row disappears
     await _audit(db, actor=user.username, action="delete", entity_id=camera.id)
     await db.delete(camera)
     await db.commit()
@@ -161,6 +206,7 @@ async def delete_camera(
 @router.post("/{camera_id}/enable", response_model=CameraResponse)
 async def enable_camera(
     camera_id: str,
+    request: Request,
     user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> CameraResponse:
@@ -172,12 +218,14 @@ async def enable_camera(
     await _audit(db, actor=user.username, action="enable", entity_id=camera.id)
     await db.commit()
     await db.refresh(camera)
+    await apply_live_state(request, camera)
     return _to_response(camera)
 
 
 @router.post("/{camera_id}/disable", response_model=CameraResponse)
 async def disable_camera(
     camera_id: str,
+    request: Request,
     user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> CameraResponse:
@@ -189,6 +237,8 @@ async def disable_camera(
     await _audit(db, actor=user.username, action="disable", entity_id=camera.id)
     await db.commit()
     await db.refresh(camera)
+    await apply_live_state(request, camera)
+    await db.refresh(camera)  # pick up the status written by the live manager
     return _to_response(camera)
 
 

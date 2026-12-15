@@ -22,6 +22,41 @@ export type Camera = {
   status: string;
   created_at: string;
   updated_at: string;
+  /** "rtsp" for live network cameras (Phase 3.3). Credentials are never part of the Camera payload. */
+  source_type?: "rtsp" | "video_lab" | "other";
+  rtsp_url_masked?: string | null;
+  has_credentials?: boolean;
+  detection_fps?: number | null;
+};
+
+/** GET /api/v1/cameras/{id}/live */
+export type LiveStatus = {
+  camera_id: string;
+  enabled: boolean;
+  running: boolean;
+  connection_state: "disabled" | "connecting" | "online" | "reconnecting" | "offline" | "error";
+  received_fps?: number;
+  detection_fps_actual?: number;
+  detection_fps_target?: number;
+  frame_age_sec?: number | null;
+  last_frame_unix?: number | null;
+  reconnect_count?: number;
+  dropped_frames?: { total: number };
+  last_error?: { code: string; message_he: string } | null;
+  stream?: { width: number; height: number; fps: number | null; codec: string | null } | null;
+};
+
+/** POST /api/v1/cameras/rtsp/test */
+export type RtspTestResult = {
+  ok: boolean;
+  code: string | null;
+  message_he: string;
+  url?: string;
+  width?: number;
+  height?: number;
+  fps?: number | null;
+  codec?: string | null;
+  latency_ms?: number;
 };
 
 /** GET /api/v1/cameras/{id}/ai-test */

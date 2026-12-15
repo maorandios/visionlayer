@@ -2,9 +2,14 @@
 
 import { Camera as CameraIcon } from "lucide-react";
 import Link from "next/link";
+import { useState } from "react";
+import { LiveCameraBar } from "@/components/operations/LiveCameraBar";
 import { useSnapshotUrl } from "@/components/rules/wizard/CameraSnapshot";
 import { Button } from "@/components/ui/Button";
 import { t } from "@/i18n/he";
+import { cameraCapabilities } from "@/lib/camera-capabilities";
+import { liveStateToCameraStatus } from "@/lib/live-camera";
+import { useLiveCamera } from "@/lib/use-live-camera";
 import {
   cameraUiStatusLabelHe,
   resolveCameraUiStatus,
@@ -28,6 +33,8 @@ type Props = {
   selectedLineId?: string | null;
   aiAvailable?: boolean;
   onRetrySnapshot?: () => void;
+  /** Live cameras: called after start/stop analysis so the camera list can refresh. */
+  onLiveChanged?: () => void;
 };
 
 /**
@@ -43,12 +50,18 @@ export function CameraStage({
   selectedLineId,
   aiAvailable = true,
   onRetrySnapshot,
+  onLiveChanged,
 }: Props) {
-  const url = useSnapshotUrl(camera.id);
+  const snapshotUrl = useSnapshotUrl(camera.id);
   const virtual = isVirtualCamera(camera);
+  const isLive = cameraCapabilities(camera).isLive;
+  const [overlay, setOverlay] = useState(true);
+  // Live RTSP cameras: real-time frames from the server's decoder (no browser-side decoding).
+  const { status: live, frameUrl, refreshStatus } = useLiveCamera(isLive ? camera.id : null, overlay);
+  const url = isLive ? (frameUrl ?? snapshotUrl) : snapshotUrl;
   const ui = resolveCameraUiStatus({
-    enabled: camera.enabled,
-    status: camera.status,
+    enabled: isLive && live ? live.enabled : camera.enabled,
+    status: isLive && live ? liveStateToCameraStatus(live.connection_state) : camera.status,
     hasVideo: Boolean(url),
     aiAvailable,
   });
@@ -56,6 +69,7 @@ export function CameraStage({
   const noVideoYet = !url && !unavailable && ui === "connecting" && !virtual;
 
   return (
+    <>
     <div
       className="relative flex h-full min-h-0 w-full flex-1 items-center justify-center overflow-hidden bg-canvas max-lg:aspect-video max-lg:h-auto max-lg:flex-none"
       data-testid="ops-camera-stage"
@@ -131,7 +145,7 @@ export function CameraStage({
       ) : noVideoYet || !url ? (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 text-ink-faint">
           <CameraIcon className="h-10 w-10" strokeWidth={1.5} aria-hidden />
-          <p className="text-sm">{virtual ? t("previewRecorded") : t("noLiveYet")}</p>
+          <p className="text-sm">{virtual ? t("previewRecorded") : isLive ? t("liveNoFrame") : t("noLiveYet")}</p>
         </div>
       ) : ui === "ai_unavailable" ? (
         <div className="pointer-events-none absolute inset-x-0 top-0 flex justify-center px-3 pt-3">
@@ -151,6 +165,19 @@ export function CameraStage({
         </div>
       </div>
     </div>
+    {isLive ? (
+      <LiveCameraBar
+        cameraId={camera.id}
+        status={live}
+        overlay={overlay}
+        onToggleOverlay={() => setOverlay((v) => !v)}
+        onChanged={() => {
+          refreshStatus();
+          onLiveChanged?.();
+        }}
+      />
+    ) : null}
+    </>
   );
 }
 

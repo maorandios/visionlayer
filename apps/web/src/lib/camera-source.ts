@@ -14,7 +14,7 @@ export type CameraSource = {
 };
 
 /** POC-supported source choices offered in Add Camera. */
-export type AddCameraSourceChoice = "video_lab" | "network_soon";
+export type AddCameraSourceChoice = "video_lab" | "rtsp" | "network_soon";
 
 export function sourceTypeLabelHe(type: CameraSourceType | AddCameraSourceChoice): string {
   switch (type) {
@@ -30,7 +30,14 @@ export function sourceTypeLabelHe(type: CameraSourceType | AddCameraSourceChoice
 }
 
 /** Infer source from existing camera identity conventions (no DB migration required). */
-export function inferCameraSource(camera: { id: string; status: string }): CameraSource {
+export function inferCameraSource(camera: { id: string; status: string; source_type?: string }): CameraSource {
+  if (camera.source_type === "rtsp") {
+    return {
+      type: "rtsp",
+      status: camera.status === "online" ? "ready" : camera.status === "connecting" ? "checking" : "unavailable",
+      configuration: { cameraId: camera.id },
+    };
+  }
   if (camera.id.startsWith("vcam_")) {
     return {
       type: "video_lab",

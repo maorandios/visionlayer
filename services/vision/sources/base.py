@@ -17,6 +17,8 @@ class FramePacket:
     image_bgr: np.ndarray
     width: int
     height: int
+    # Live sources only: wall-clock (unix) capture time; files leave this None.
+    wall_time_unix: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

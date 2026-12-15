@@ -1,0 +1,13 @@
+{
+  "note": "Pinned third-party binaries for the Phase 3.2 virtual camera. Binaries are git-ignored (infra/mediamtx/bin). Re-download with scripts/dev_vcam_install.ps1.",
+  "mediamtx": {
+    "version": "v1.22.1",
+    "url": "https://github.com/bluenviron/mediamtx/releases/download/v1.22.1/mediamtx_v1.22.1_windows_amd64.zip",
+    "sha256": "6e089bab90e6bc95ac1493665935c27c6f0c317df085785f14ed704c366b80a2"
+  },
+  "ffmpeg": {
+    "version": "9.1 (gyan.dev essentials build)",
+    "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
+    "sha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd"
+  }
+}

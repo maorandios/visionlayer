@@ -1,0 +1,46 @@
+# VisionLayer Phase 3.2 - MediaMTX minimal config (dev virtual camera).
+# Localhost only. RTSP over TCP only. No recording. No other protocols.
+# MediaMTX version pinned in infra/mediamtx/versions.json
+
+logLevel: info
+# Log to a file (relative to infra/mediamtx, the working dir used by the start script).
+# No stdout redirection is used so the process inherits no pipe handles from its launcher.
+logDestinations: [file]
+logFile: run/mediamtx.log
+
+readTimeout: 10s
+writeTimeout: 10s
+writeQueueSize: 512
+
+# Auth: default internal auth (anonymous allowed). Safe because every
+# listener below is bound to 127.0.0.1 and nothing is exposed.
+authMethod: internal
+
+# Disable all control / extra surfaces.
+api: false
+metrics: false
+pprof: false
+playback: false
+
+# RTSP: the only protocol, bound to loopback, TCP transport only
+# (no UDP/multicast listeners are opened).
+rtsp: true
+rtspTransports: [tcp]
+rtspEncryption: "no"
+rtspAddress: 127.0.0.1:8554
+
+rtmp: false
+hls: false
+webrtc: false
+srt: false
+moq: false
+
+pathDefaults:
+  source: publisher
+  record: false
+
+paths:
+  # Live RTSP publishers (FFmpeg HLS relays / vcam).
+  cam01:
+  cam02:
+  cam03:

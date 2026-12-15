@@ -47,6 +47,8 @@ class Camera(Base):
     username_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     password_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     snapshot_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Live RTSP analysis rate (frames/s). NULL = default (VL_LIVE_DEFAULT_DETECTION_FPS).
+    detection_fps: Mapped[float | None] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

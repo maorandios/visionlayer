@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -23,6 +24,7 @@ from app.api.events import router as events_router
 from app.api.dev_runtime import router as dev_runtime_router
 from app.api.health import router as health_router
 from app.api.lines import router as lines_router
+from app.api.live import router as live_router
 from app.api.metric_definitions import router as metric_definitions_router
 from app.api.metrics import router as metrics_router
 from app.api.rules import router as rules_router
@@ -119,7 +121,26 @@ async def lifespan(app: FastAPI):
     except Exception:
         logging.getLogger(__name__).exception("semantic_interrupted_jobs_check_failed")
 
+    # Live RTSP cameras: restore enabled cameras (one worker per camera, never duplicated).
+    live_manager = None
+    if settings.is_feature_enabled("live_video"):
+        try:
+            from app.domain.live.manager import LiveCameraManager
+
+            live_manager = LiveCameraManager(session_factory, pipeline, asyncio.get_running_loop())
+            app.state.live_manager = live_manager
+            restored = await live_manager.start_all_enabled()
+            logging.getLogger(__name__).info("live_cameras_restored count=%s", restored)
+        except Exception:
+            logging.getLogger(__name__).exception("live_cameras_restore_failed")
+
     yield
+
+    if live_manager is not None:
+        try:
+            await live_manager.shutdown()
+        except Exception:
+            logging.getLogger(__name__).exception("live_cameras_shutdown_failed")
 
     # Graceful shutdown — release Qdrant lock, embeddings, semantic trackers/jobs.
     try:
@@ -163,6 +184,7 @@ def create_app() -> FastAPI:
     app.include_router(dev_runtime_router)
     app.include_router(ws_router)
     app.include_router(auth_router)
+    app.include_router(live_router)
     app.include_router(cameras_router)
     app.include_router(zones_router)
     app.include_router(lines_router)

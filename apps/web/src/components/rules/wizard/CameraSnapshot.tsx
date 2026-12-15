@@ -11,9 +11,16 @@ const W = 640;
 const H = 360;
 const ACCENT = "var(--color-accent)";
 
-const cache = new Map<string, Promise<string | null>>();
+const cache = new Map<string, { promise: Promise<string | null>; at: number }>();
+const CACHE_TTL_MS = 3_000;
 
-/** Object URL of the camera snapshot (cached per camera for the session). `null` when unavailable. */
+/** Drop a previously cached snapshot so the next mount fetches a fresh frame. */
+export function invalidateSnapshotCache(cameraId?: string | null) {
+  if (cameraId) cache.delete(cameraId);
+  else cache.clear();
+}
+
+/** Object URL of the camera snapshot. Short TTL so source changes are not stuck for the session. */
 export function useSnapshotUrl(cameraId: string | null | undefined): string | null | undefined {
   const { token } = useAuth();
   const [url, setUrl] = useState<string | null | undefined>(undefined);
@@ -24,13 +31,15 @@ export function useSnapshotUrl(cameraId: string | null | undefined): string | nu
       return;
     }
     let active = true;
-    let p = cache.get(cameraId);
+    const now = Date.now();
+    const hit = cache.get(cameraId);
+    let p = hit && now - hit.at < CACHE_TTL_MS ? hit.promise : null;
     if (!p) {
       p = api.cameras
         .snapshotBlob(token, cameraId)
         .then((blob) => URL.createObjectURL(blob))
         .catch(() => null);
-      cache.set(cameraId, p);
+      cache.set(cameraId, { promise: p, at: now });
     }
     p.then((u) => {
       if (active) setUrl(u);

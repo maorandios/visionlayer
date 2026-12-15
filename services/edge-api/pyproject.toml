@@ -15,6 +15,7 @@ dependencies = [
   "jsonschema>=4.23.0",
   "bcrypt>=4.2.0",
   "PyJWT>=2.9.0",
+  "cryptography>=43.0.0",
   "email-validator>=2.2.0",
   "python-multipart>=0.0.12",
   "numpy>=1.26.0",

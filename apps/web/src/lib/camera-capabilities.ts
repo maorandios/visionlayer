@@ -12,13 +12,18 @@ export type CameraCapabilities = {
   supportsManualAnalysis: boolean;
   /** Source is an uploaded / Video Lab test video — never label as LIVE. */
   isTestSource: boolean;
+  /** Continuous live source (RTSP): preview polling, start/stop analysis, snapshot-only event media. */
+  isLive: boolean;
 };
 
-export function cameraCapabilities(camera: Pick<Camera, "id" | "status">): CameraCapabilities {
+export function cameraCapabilities(
+  camera: Pick<Camera, "id" | "status"> & { source_type?: string },
+): CameraCapabilities {
   const source = inferCameraSource(camera);
   const isTestSource = source.type === "video_lab";
   return {
     supportsManualAnalysis: isTestSource,
     isTestSource,
+    isLive: source.type === "rtsp",
   };
 }

@@ -135,6 +135,8 @@ class YoloxOnnxDetector:
         class_filter: frozenset[str] | None = None,
         # When True, ignore per-class CLASS_CONF floors (debug / correctness mode).
         uniform_threshold: bool = False,
+        # Optional person-only confidence floor (does not lower vehicle floors).
+        person_conf: float | None = None,
         # auto | cuda | cpu — None reads VISION_EXECUTION_PROVIDER / runtime_config
         execution_provider: str | None = None,
     ) -> None:
@@ -144,6 +146,7 @@ class YoloxOnnxDetector:
         self._score = score_threshold
         self._with_p6 = with_p6
         self._uniform_threshold = bool(uniform_threshold)
+        self._person_conf = float(person_conf) if person_conf is not None else None
         self._execution_provider = execution_provider
         filt = class_filter if class_filter is not None else PRIMARY_CLASSES
         self._class_filter = frozenset(c for c in filt if c in PRIMARY_CLASSES) or PRIMARY_CLASSES
@@ -237,6 +240,7 @@ class YoloxOnnxDetector:
             score_threshold=self._score,
             class_filter=self._class_filter,
             uniform_threshold=self._uniform_threshold,
+            person_conf=self._person_conf,
         )
 
 
@@ -289,16 +293,19 @@ def _default_model_path() -> Path:
 
 
 def _preprocess(image_bgr: np.ndarray, input_size: tuple[int, int]) -> tuple[np.ndarray, float]:
-    """Letterbox resize to input_size, return NCHW float32 and scale ratio."""
+    """Official Megvii YOLOX letterbox preprocess (BGR kept, pad 114, NCHW float32).
+
+    Matches ``yolox.data.data_augment.preproc``: no /255 normalization and no BGR→RGB.
+    Channel order stays BGR; ``transpose(2,0,1)`` is HWC→CHW only.
+    """
     ih, iw = input_size
     h, w = image_bgr.shape[:2]
-    ratio = min(iw / w, ih / h)
-    nw, nh = int(round(w * ratio)), int(round(h * ratio))
+    ratio = min(ih / h, iw / w)
+    nw, nh = int(w * ratio), int(h * ratio)
     resized = cv2.resize(image_bgr, (nw, nh), interpolation=cv2.INTER_LINEAR)
-    canvas = np.full((ih, iw, 3), 114, dtype=np.uint8)
+    canvas = np.ones((ih, iw, 3), dtype=np.uint8) * 114
     canvas[:nh, :nw] = resized
-    rgb = canvas[:, :, ::-1].astype(np.float32)
-    chw = np.transpose(rgb, (2, 0, 1))[None, ...]
+    chw = np.ascontiguousarray(canvas.transpose(2, 0, 1), dtype=np.float32)[None, ...]
     return chw, ratio
 
 
@@ -342,6 +349,7 @@ def _postprocess(
     score_threshold: float,
     class_filter: frozenset[str],
     uniform_threshold: bool = False,
+    person_conf: float | None = None,
 ) -> list[RawDetection]:
     """Decode YOLOX decoded output [1, N, 85] or [N, 85] (cx,cy,w,h,obj,cls...)."""
     preds = predictions
@@ -361,7 +369,9 @@ def _postprocess(
     for class_id, name in enumerate(COCO_NAMES):
         if name not in class_filter:
             continue
-        if uniform_threshold:
+        if name == "person" and person_conf is not None:
+            class_floor = float(person_conf)
+        elif uniform_threshold:
             class_floor = max(conf_threshold, score_threshold)
         else:
             class_floor = max(conf_threshold, score_threshold, CLASS_CONF.get(name, conf_threshold))

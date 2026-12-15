@@ -3,6 +3,8 @@ import type {
   EventItem,
   HubInfo,
   Line,
+  LiveStatus,
+  RtspTestResult,
   MetricBreakdownBy,
   MetricBucket,
   MetricFilters,
@@ -125,7 +127,16 @@ export const api = {
       if (!res.ok) throw await parseError(res);
       return res.blob();
     },
-    create(token: string, body: Partial<Camera> & { name: string; location?: string | null }) {
+    create(
+      token: string,
+      body: Partial<Camera> & {
+        name: string;
+        location?: string | null;
+        rtsp_url?: string;
+        rtsp_username?: string;
+        rtsp_password?: string;
+      },
+    ) {
       return request<Camera>(
         "/api/v1/cameras",
         { method: "POST", body: JSON.stringify(body) },
@@ -147,6 +158,35 @@ export const api = {
     },
     disable(token: string, id: string) {
       return request<Camera>(`/api/v1/cameras/${id}/disable`, { method: "POST" }, token);
+    },
+    rtspTest(
+      token: string,
+      body: { rtsp_url?: string; rtsp_username?: string; rtsp_password?: string; camera_id?: string },
+    ) {
+      return request<RtspTestResult>(
+        "/api/v1/cameras/rtsp/test",
+        { method: "POST", body: JSON.stringify(body) },
+        token,
+      );
+    },
+    liveStatus(token: string, id: string) {
+      return request<LiveStatus>(`/api/v1/cameras/${id}/live`, {}, token);
+    },
+    liveStart(token: string, id: string) {
+      return request<{ running: boolean }>(`/api/v1/cameras/${id}/live/start`, { method: "POST" }, token);
+    },
+    liveStop(token: string, id: string) {
+      return request<{ running: boolean }>(`/api/v1/cameras/${id}/live/stop`, { method: "POST" }, token);
+    },
+    /** Latest decoded frame (authenticated blob; the server rate-limits and caches the JPEG). */
+    async liveFrameBlob(token: string, id: string, overlay: boolean, signal?: AbortSignal) {
+      const res = await fetch(`${API_BASE}/api/v1/cameras/${id}/live/frame.jpg?overlay=${overlay ? 1 : 0}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+        signal,
+      });
+      if (!res.ok) throw await parseError(res);
+      return res.blob();
     },
     aiTest(token: string, id: string) {
       return request<{

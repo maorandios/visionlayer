@@ -6,14 +6,15 @@ const root = join(__dirname, "..", "..");
 const read = (p: string) => readFileSync(join(root, p), "utf8");
 
 describe("Add Camera wizard UI", () => {
-  it("opens a multi-step flow without RTSP as a working option", () => {
+  it("opens a multi-step flow; RTSP has its own form, ONVIF/discovery stays 'coming soon'", () => {
     const src = read("components/cameras/AddCameraWizard.tsx");
     expect(src).toContain('t("addCamera")');
     expect(src).toContain("cameraHowConnect");
     expect(src).toContain("video_lab");
-    expect(src).toContain("comingSoon");
+    expect(src).toContain("RtspCameraForm");
+    expect(src).toContain("comingSoon"); // ONVIF / auto-discovery are still not offered
     expect(src).toContain("disabled");
-    expect(src).not.toMatch(/rtsp:\/\//i);
+    expect(src).not.toMatch(/rtsp:\/\//i); // no hard-coded stream addresses in the wizard itself
     expect(src).toContain("cameraCheckConnecting");
     expect(src).toContain("cameraReadyTitle");
     expect(src).toContain("cameraAddCta");
@@ -25,6 +26,17 @@ describe("Add Camera wizard UI", () => {
     expect(src).toContain("api.videoLab.upload");
     expect(src).toContain("api.cameras.update");
     expect(src).not.toContain("analyze(");
+  });
+
+  it("RTSP form: connection test, masked credentials, never reads credentials back", () => {
+    const src = read("components/cameras/RtspCameraForm.tsx");
+    expect(src).toContain("api.cameras.rtspTest");
+    expect(src).toContain("api.cameras.create");
+    expect(src).toContain('type="password"');
+    expect(src).toContain("rtspCredentialsHint");
+    expect(src).toContain("detection_fps");
+    expect(src).not.toContain("localStorage");
+    expect(src).not.toContain("console.");
   });
 
   it("new camera page renders the wizard", () => {

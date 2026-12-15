@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { RtspCameraForm } from "@/components/cameras/RtspCameraForm";
 import { ChoiceCard } from "@/components/rules/wizard/ChoiceCard";
 import { ErrorBlock, LoadingBlock } from "@/components/ui/StateBlock";
 import { t } from "@/i18n/he";
@@ -15,7 +16,7 @@ import type { VideoLabAsset } from "@/lib/types";
 import { useAuth } from "@/providers/AuthProvider";
 import { useCatalog } from "@/providers/CatalogProvider";
 
-type Step = "identity" | "source" | "pick_asset" | "checking" | "summary";
+type Step = "identity" | "source" | "rtsp" | "pick_asset" | "checking" | "summary";
 
 type Props = {
   /** After successful save — defaults to camera focus. */
@@ -225,6 +226,16 @@ export function AddCameraWizard({ onDone, embedded = false, onCancel }: Props) {
             <li>
               <ChoiceCard
                 icon={Router}
+                title={t("cameraSourceRtsp")}
+                description={t("cameraSourceRtspHint")}
+                selected={sourceChoice === "rtsp"}
+                onClick={() => setSourceChoice("rtsp")}
+                testId="add-camera-source-rtsp"
+              />
+            </li>
+            <li>
+              <ChoiceCard
+                icon={Router}
                 title={t("cameraSourceNetwork")}
                 description={t("cameraSourceNetworkSoon")}
                 selected={false}
@@ -241,14 +252,29 @@ export function AddCameraWizard({ onDone, embedded = false, onCancel }: Props) {
             <Button
               onClick={() => {
                 if (sourceChoice === "video_lab") setStep("pick_asset");
+                if (sourceChoice === "rtsp") setStep("rtsp");
               }}
-              disabled={sourceChoice !== "video_lab"}
+              disabled={sourceChoice !== "video_lab" && sourceChoice !== "rtsp"}
               data-testid="add-camera-source-continue"
             >
               {t("continue")}
             </Button>
           </div>
         </section>
+      ) : null}
+
+      {step === "rtsp" ? (
+        <RtspCameraForm
+          name={name}
+          location={location}
+          onBack={() => setStep("source")}
+          onCreated={(cam) => {
+            void refresh();
+            markSetupComplete();
+            if (onDone) onDone(cam.id);
+            else router.push(`/?camera=${cam.id}`);
+          }}
+        />
       ) : null}
 
       {step === "pick_asset" ? (
@@ -407,6 +433,8 @@ function stepHint(step: Step): string {
       return "בחרו שם ומיקום למצלמה.";
     case "source":
       return "בחרו איך המצלמה מתחברת.";
+    case "rtsp":
+      return "הזינו כתובת RTSP ובדקו את החיבור לפני ההוספה.";
     case "pick_asset":
       return "בחרו סרטון קיים או העלו חדש.";
     case "checking":

@@ -36,6 +36,7 @@ def create_detector(
     conf_threshold: float | None = None,
     score_threshold: float | None = None,
     uniform_threshold: bool = False,
+    person_conf: float | None = None,
     execution_provider: str | None = None,
 ):
     """Build detector: ONNX YOLOX when available, else scripted (tests/dev fallback)."""
@@ -49,12 +50,20 @@ def create_detector(
         try:
             path = Path(model_path) if model_path else None
             kwargs: dict[str, Any] = {"class_filter": class_filter}
-            if conf_threshold is not None:
-                kwargs["conf_threshold"] = float(conf_threshold)
-            if score_threshold is not None:
-                kwargs["score_threshold"] = float(score_threshold)
-            if uniform_threshold:
+            runtime = get_vision_runtime_config()
+            # Env VISION_YOLOX_CONF activates a measured override (uniform floor, matches eval).
+            rt_conf = runtime.conf_threshold
+            conf = conf_threshold if conf_threshold is not None else rt_conf
+            score = score_threshold if score_threshold is not None else rt_conf
+            if conf is not None:
+                kwargs["conf_threshold"] = float(conf)
+            if score is not None:
+                kwargs["score_threshold"] = float(score)
+            if uniform_threshold or (rt_conf is not None and conf_threshold is None):
                 kwargs["uniform_threshold"] = True
+            pconf = person_conf if person_conf is not None else runtime.person_conf
+            if pconf is not None:
+                kwargs["person_conf"] = float(pconf)
             if execution_provider is not None:
                 kwargs["execution_provider"] = str(execution_provider)
             return YoloxOnnxDetector(path, **kwargs)

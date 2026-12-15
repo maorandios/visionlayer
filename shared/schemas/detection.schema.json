@@ -73,7 +73,7 @@
     },
     "source": {
       "type": "string",
-      "enum": ["mock", "dev", "deepstream", "hailo", "development_video"],
+      "enum": ["mock", "dev", "deepstream", "hailo", "development_video", "rtsp"],
       "description": "Vision backend identity."
     }
   }

@@ -34,12 +34,23 @@ class CameraCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     location: str | None = Field(default=None, max_length=200)
     enabled: bool = True
+    # Live RTSP source (Phase 3.3). Credentials may be embedded in the URL or sent separately;
+    # they are stored encrypted and never returned by the API.
+    rtsp_url: str | None = Field(default=None, max_length=2048)
+    rtsp_username: str | None = Field(default=None, max_length=256)
+    rtsp_password: str | None = Field(default=None, max_length=256)
+    detection_fps: float | None = Field(default=None, ge=0.5, le=15.0)
 
 
 class CameraUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     location: str | None = Field(default=None, max_length=200)
     enabled: bool | None = None
+    rtsp_url: str | None = Field(default=None, max_length=2048)
+    rtsp_username: str | None = Field(default=None, max_length=256)
+    rtsp_password: str | None = Field(default=None, max_length=256)
+    clear_credentials: bool = False
+    detection_fps: float | None = Field(default=None, ge=0.5, le=15.0)
 
 
 class CameraResponse(BaseModel):
@@ -50,6 +61,12 @@ class CameraResponse(BaseModel):
     status: str
     created_at: datetime
     updated_at: datetime
+    # "rtsp" for live network cameras, "video_lab" for uploaded-video cameras (vcam_*), else "other".
+    source_type: str = "other"
+    # Credential-free, query-masked URL for display only. Raw credentials are never exposed.
+    rtsp_url_masked: str | None = None
+    has_credentials: bool = False
+    detection_fps: float | None = None
 
 
 # --- Zones ---
