@@ -48,12 +48,12 @@ export function CameraOpsCard({
       data-testid="ops-camera-card"
       data-camera-id={camera.id}
       data-ui-status={ui}
-      className={`glass-panel group w-full overflow-hidden rounded-xl text-start transition ${
+      className={`group w-full overflow-hidden rounded-sm border bg-surface text-start transition ${
         selected
           ? "border-accent ring-accent"
           : virtual
             ? "border-dashed hover:border-accent/40"
-            : "hover:border-white/20"
+            : "border-border hover:border-border-strong"
       }`}
     >
       <div className="relative aspect-video bg-muted" dir="ltr">

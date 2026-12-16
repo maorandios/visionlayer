@@ -33,21 +33,21 @@ export function EventCounters({ counts, filtered, activeState, onSelectState }: 
               type="button"
               data-testid={item.testId}
               onClick={() => onSelectState?.(active ? null : item.state)}
-              className={`rounded-lg border px-2 py-2 text-center transition ${
+              className={`rounded-sm border px-2 py-2 text-center transition ${
                 active
-                  ? "border-accent/50 bg-accent-soft/30"
-                  : "border-border bg-surface/40 hover:bg-white/[0.03]"
+                  ? "border-accent/50 bg-selected"
+                  : "border-border bg-surface hover:bg-toolbar/60"
               }`}
             >
-              <div className="text-lg font-semibold tabular-nums text-ink">
+              <div className="text-[22px] font-semibold tabular-nums leading-none text-ink">
                 {countFor(counts, item.state)}
               </div>
-              <div className="text-[11px] text-ink-muted">{item.label}</div>
+              <div className="mt-1 text-[12px] text-ink-muted">{item.label}</div>
             </button>
           );
         })}
       </div>
-      <p className="text-[11px] text-ink-faint" data-testid="event-counters-scope">
+      <p className="text-[12px] text-ink-faint" data-testid="event-counters-scope">
         {filtered ? t("countersScopeFiltered") : t("countersScopeAll")}
         {counts ? ` · סה״כ ${counts.total}` : null}
       </p>

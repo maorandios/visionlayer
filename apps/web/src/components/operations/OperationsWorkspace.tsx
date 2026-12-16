@@ -139,7 +139,7 @@ function OperationsInner() {
           dir="ltr"
           className="grid h-full min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden lg:grid-cols-[minmax(0,1.65fr)_minmax(18rem,1fr)] lg:items-stretch"
         >
-          <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-canvas shadow-soft">
+          <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden border border-border bg-canvas">
             <CameraStage
               camera={selected}
               zones={focusZones}
@@ -152,7 +152,7 @@ function OperationsInner() {
           </div>
           <div
             dir="rtl"
-            className="glass-panel flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-xl p-3 sm:p-4"
+            className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden border border-border bg-surface p-2 sm:p-3"
           >
             <CameraOpsPanel
               camera={selected}

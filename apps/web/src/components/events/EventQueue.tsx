@@ -61,29 +61,29 @@ export function EventQueue({
                 data-event-id={ev.id}
                 data-selected={selected ? "true" : "false"}
                 onClick={() => onSelect(ev.id)}
-                className={`flex w-full gap-2 rounded-lg border px-2.5 py-2 text-start transition ${
+                className={`flex w-full gap-2.5 rounded-sm border px-2.5 py-2 text-start transition ${
                   selected
-                    ? "border-accent/50 bg-accent-soft/40"
-                    : "border-transparent hover:border-border hover:bg-white/[0.03]"
+                    ? "border-accent/50 bg-selected"
+                    : "border-transparent hover:border-border hover:bg-toolbar/60"
                 }`}
               >
                 <EventThumbnail
                   token={token}
                   eventId={ev.id}
                   hasSnapshot={Boolean(ev.has_snapshot)}
-                  className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-muted"
+                  className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-sm border border-border bg-toolbar"
                 />
                 <span className="min-w-0 flex-1">
                   <span className="mb-1 flex flex-wrap items-center gap-1.5">
                     <Chip tone={severityTone(ev.severity)}>{severityHe(ev.severity)}</Chip>
                     <Chip tone={stateTone(ev.state)}>{stateHe(ev.state)}</Chip>
                   </span>
-                  <span className="block truncate text-sm font-semibold text-ink">{title}</span>
-                  <span className="mt-0.5 block truncate text-xs text-ink-muted">
+                  <span className="block truncate text-[14px] font-semibold text-ink">{title}</span>
+                  <span className="mt-0.5 block truncate text-[12px] text-ink-muted">
                     {cameraName(ev.camera_id)} · {formatDateTime(ev.started_at)}
                   </span>
                   {assignee ? (
-                    <span className="mt-0.5 block truncate text-[11px] text-ink-faint">
+                    <span className="mt-0.5 block truncate text-[12px] text-ink-faint">
                       {t("assignedOperator")}: {assignee}
                     </span>
                   ) : null}

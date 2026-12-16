@@ -1,23 +1,24 @@
 /**
- * Single source of truth for product navigation.
+ * Command & control navigation — six primary workspaces.
  *
- * Camera-first mental model:
- *   מצלמות (operations home) · אירועים · חוקים ואוטומציות · תובנות · הגדרות
- *   + separated "כלי פיתוח" (Video Lab, Simulation, Benchmark history)
+ * Desktop: persistent right-side rail (RTL).
+ * Mobile: bottom nav (max 5) + More for secondary.
  *
- * Mobile bottom nav is limited to 5 items; Settings + Dev live under "עוד".
+ * Route compatibility: legacy /rules, /insights, /settings, /cameras paths remain valid.
  */
 import {
   Activity,
-  BarChart3,
+  Bell,
   Camera,
   FlaskConical,
-  Bell,
+  Gauge,
   History,
   type LucideIcon,
   MoreHorizontal,
+  Radar,
   Search,
   Settings,
+  Shield,
   Workflow,
 } from "lucide-react";
 import type { HubInfo } from "@/lib/types";
@@ -28,13 +29,42 @@ export type NavItem = {
   icon: LucideIcon;
   /** When true the item is "active" only on an exact match (used for "/"). */
   exact?: boolean;
+  /** Compact rail label (optional shorter Hebrew). */
+  shortLabel?: string;
 };
 
-/** Primary operations home — camera grid / focus workspace. */
-export const NAV_CAMERAS: NavItem = { href: "/", label: "מצלמות", icon: Camera, exact: true };
+/** 1 — Control & Monitoring (primary operator home). */
+export const NAV_CONTROL: NavItem = {
+  href: "/",
+  label: "שליטה ובקרה",
+  shortLabel: "שליטה",
+  icon: Radar,
+  exact: true,
+};
+
+/** 2 — Security Event Center. */
 export const NAV_EVENTS: NavItem = { href: "/events", label: "אירועים", icon: Bell };
+
+/** 3 — Camera management (separate from monitoring wall). */
+export const NAV_CAMERAS: NavItem = { href: "/cameras", label: "מצלמות", icon: Camera };
+
+/** 4 — Investigation (semantic / historical search). */
+export const NAV_INVESTIGATION: NavItem = {
+  href: "/investigation",
+  label: "חקירה",
+  icon: Search,
+};
+
+/** 5 — Activity / metrics. */
+export const NAV_ACTIVITY: NavItem = { href: "/activity", label: "פעילות", icon: Gauge };
+
+/** 6 — Administration. */
+export const NAV_ADMIN: NavItem = { href: "/admin", label: "ניהול", icon: Shield };
+
+/** Legacy aliases kept for transitional imports. */
+export const NAV_HOME = NAV_CONTROL;
 export const NAV_RULES: NavItem = { href: "/rules", label: "חוקים ואוטומציות", icon: Workflow };
-export const NAV_INSIGHTS: NavItem = { href: "/insights", label: "תובנות", icon: BarChart3 };
+export const NAV_INSIGHTS: NavItem = { href: "/insights", label: "תובנות", icon: Activity };
 export const NAV_SETTINGS: NavItem = { href: "/settings", label: "הגדרות", icon: Settings };
 export const NAV_SYSTEM_STATUS: NavItem = {
   href: "/system-status",
@@ -43,21 +73,40 @@ export const NAV_SYSTEM_STATUS: NavItem = {
 };
 export const NAV_MORE: NavItem = { href: "/more", label: "עוד", icon: MoreHorizontal };
 
-/** Mobile bottom navigation — max 5 items. */
-export const MOBILE_NAV: NavItem[] = [NAV_CAMERAS, NAV_EVENTS, NAV_RULES, NAV_INSIGHTS, NAV_MORE];
-
-/** Global drawer / desktop menu — product areas (no permanent sidebar). */
-export const DRAWER_NAV: NavItem[] = [
-  NAV_CAMERAS,
+/** Desktop right rail — six primary workspaces. */
+export const DESKTOP_RAIL_NAV: NavItem[] = [
+  NAV_CONTROL,
   NAV_EVENTS,
+  NAV_CAMERAS,
+  NAV_INVESTIGATION,
+  NAV_ACTIVITY,
+  NAV_ADMIN,
+];
+
+/** Mobile bottom navigation — max 5 items. */
+export const MOBILE_NAV: NavItem[] = [
+  NAV_CONTROL,
+  NAV_EVENTS,
+  NAV_CAMERAS,
+  NAV_ACTIVITY,
+  NAV_MORE,
+];
+
+/** Drawer / more menu — product areas including legacy links. */
+export const DRAWER_NAV: NavItem[] = [
+  NAV_CONTROL,
+  NAV_EVENTS,
+  NAV_CAMERAS,
+  NAV_INVESTIGATION,
+  NAV_ACTIVITY,
+  NAV_ADMIN,
   NAV_RULES,
-  NAV_INSIGHTS,
   NAV_SYSTEM_STATUS,
   NAV_SETTINGS,
 ];
 
-/** @deprecated use DRAWER_NAV — kept as alias for transitional imports. */
-export const DESKTOP_NAV = DRAWER_NAV;
+/** @deprecated use DESKTOP_RAIL_NAV / DRAWER_NAV */
+export const DESKTOP_NAV = DESKTOP_RAIL_NAV;
 
 export type DevTool = NavItem & {
   hint: string;
@@ -113,18 +162,42 @@ export function availableDevTools(hub: HubInfo | null | undefined): DevTool[] {
 
 export function isNavActive(item: NavItem, pathname: string): boolean {
   if (item.exact) {
-    // Cameras home also treats legacy /cameras paths as active.
-    if (item.href === "/") return pathname === "/" || pathname === "/cameras" || pathname.startsWith("/cameras/");
+    // Control home: only "/" (not /cameras — cameras is its own workspace).
+    if (item.href === "/") return pathname === "/";
     return pathname === item.href;
   }
   const base = item.href.split("?")[0];
+  if (item.href === "/cameras") {
+    return pathname === "/cameras" || pathname.startsWith("/cameras/");
+  }
+  if (item.href === "/investigation") {
+    return (
+      pathname === "/investigation" ||
+      pathname.startsWith("/investigation/") ||
+      pathname.startsWith("/dev/semantic-lab")
+    );
+  }
+  if (item.href === "/activity") {
+    return pathname === "/activity" || pathname === "/insights" || pathname.startsWith("/insights/");
+  }
+  if (item.href === "/admin") {
+    return (
+      pathname === "/admin" ||
+      pathname === "/settings" ||
+      pathname.startsWith("/settings/") ||
+      pathname === "/system-status" ||
+      pathname === "/more"
+    );
+  }
   return pathname === base || pathname.startsWith(`${base}/`);
 }
 
-/** The "more" tab on mobile is active for Settings + Dev (Rules is now a primary tab). */
+/** The "more" tab on mobile covers admin + investigation + settings + dev. */
 export function isMoreActive(pathname: string): boolean {
   return (
     isNavActive(NAV_MORE, pathname) ||
+    isNavActive(NAV_ADMIN, pathname) ||
+    isNavActive(NAV_INVESTIGATION, pathname) ||
     isNavActive(NAV_SETTINGS, pathname) ||
     isNavActive(NAV_SYSTEM_STATUS, pathname) ||
     pathname.startsWith("/dev/")

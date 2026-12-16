@@ -9,8 +9,17 @@ function EventsInner() {
   const searchParams = useSearchParams();
   const returnTo = searchParams.get("returnTo");
   const labReturn = returnTo && returnTo.startsWith("/dev/video-lab") ? returnTo : null;
+  const eventId = searchParams.get("event");
+  const state = searchParams.get("state");
 
-  return <EventWorkspace mode="global" labReturnTo={labReturn} />;
+  return (
+    <EventWorkspace
+      mode="global"
+      labReturnTo={labReturn}
+      initialEventId={eventId}
+      initialState={state}
+    />
+  );
 }
 
 export default function EventsPage() {

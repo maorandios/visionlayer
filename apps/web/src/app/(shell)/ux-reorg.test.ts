@@ -5,42 +5,41 @@ import { describe, expect, it } from "vitest";
 const read = (rel: string) => readFileSync(resolve(__dirname, rel), "utf8");
 const root = join(__dirname, "..", "..", "..");
 
-describe("camera-first operations UX", () => {
-  it("home is the Operations workspace (not a KPI dashboard)", () => {
+describe("command-control UX (Phase 3.3.5D.2B)", () => {
+  it("home is Control & Monitoring; single-camera deep link keeps OperationsWorkspace", () => {
     const src = read("page.tsx");
+    expect(src).toContain("ControlMonitoringWorkspace");
     expect(src).toContain("OperationsWorkspace");
+    expect(src).toContain('search.get("camera")');
     expect(src).not.toContain("home-today");
     expect(src).not.toContain("dashboardTitle");
   });
 
-  it("shell uses borderless top bar + left drawer menu (no permanent rail)", () => {
+  it("shell uses StatusBar + right NavRail + mobile bottom nav", () => {
     const shell = read("../../components/layout/AppShell.tsx");
-    expect(shell).toContain("TopBar");
+    expect(shell).toContain("StatusBar");
+    expect(shell).toContain("NavRail");
     expect(shell).toContain("DrawerMenu");
-    expect(shell).not.toContain("SideRail");
-    expect(shell).toContain("ops-shell");
-    expect(shell).not.toContain("Sidebar");
     expect(shell).toContain("BottomNav");
+    expect(shell).toContain("ops-shell");
     expect(shell).toContain("h-dvh");
     expect(shell).toContain("overflow-hidden");
-    const top = read("../../components/layout/TopBar.tsx");
-    expect(top).toContain("ops-topbar");
-    expect(top).toContain("ops-menu-button");
-    expect(top).not.toContain("border border-border");
-    expect(top).toContain("ml-auto");
-    expect(top).toContain('dir="ltr"');
+    expect(shell).not.toContain("Sidebar");
+    const status = read("../../components/layout/StatusBar.tsx");
+    expect(status).toContain("ops-topbar");
+    expect(status).toContain("ops-menu-button");
+    const rail = read("../../components/layout/NavRail.tsx");
+    expect(rail).toContain("nav-rail");
+    expect(rail).toContain("DESKTOP_RAIL_NAV");
     const drawer = read("../../components/layout/DrawerMenu.tsx");
     expect(drawer).toContain("DRAWER_NAV");
     expect(drawer).toContain("drawer-dev-tools");
-    expect(drawer).toContain("left-0");
   });
 
-  it("operations workspace: grid, focus, panel tabs", () => {
+  it("operations workspace: focus mode preserved for single camera", () => {
     const ops = read("../../components/operations/OperationsWorkspace.tsx");
     expect(ops).toContain("ops-workspace");
     expect(ops).toContain("ops-focus");
-    expect(ops).not.toContain("ops-camera-strip");
-    expect(ops).not.toContain("ops-back-grid");
     expect(ops).toContain('search.get("camera")');
     expect(ops).toContain("opsHref");
     expect(ops).toContain("CameraOpsPanel");
@@ -82,20 +81,38 @@ describe("camera-first operations UX", () => {
     expect(card).toContain("aspect-video");
   });
 
-  it("legacy camera routes redirect into ops focus", () => {
-    const detail = read("cameras/[id]/page.tsx");
-    expect(detail).toContain("legacyCameraToOps");
-    expect(detail).toContain("router.replace");
-    const list = read("cameras/page.tsx");
-    expect(list).toContain("OperationsWorkspace");
+  it("control workspace provides video wall layouts", () => {
+    const control = read("../../components/control/ControlMonitoringWorkspace.tsx");
+    expect(control).toContain("control-workspace");
+    expect(control).toContain("video-wall");
+    expect(control).toContain("wall-layout-${opt.id}");
+    expect(control).toContain("OperationalStatusStrip");
   });
 
-  it("more page keeps settings + flag-gated dev tools (rules are primary nav)", () => {
+  it("cameras management list replaces promotional grid as primary /cameras", () => {
+    const list = read("cameras/page.tsx");
+    expect(list).toContain("CamerasManagement");
+    expect(list).toContain("legacyCameraToOps");
+    expect(list).toContain("router.replace");
+    const detail = read("cameras/[id]/page.tsx");
+    expect(detail).toContain("legacyCameraToOps");
+  });
+
+  it("more page keeps settings + flag-gated dev tools", () => {
     const src = read("more/page.tsx");
     expect(src).toContain("NAV_SETTINGS");
     expect(src).toContain("availableDevTools");
     expect(src).toContain("more-dev-tools");
     expect(src).not.toContain("NAV_RULES");
+  });
+
+  it("six workspaces routes exist", () => {
+    expect(existsSync(resolve(__dirname, "page.tsx"))).toBe(true);
+    expect(existsSync(resolve(__dirname, "events/page.tsx"))).toBe(true);
+    expect(existsSync(resolve(__dirname, "cameras/page.tsx"))).toBe(true);
+    expect(existsSync(resolve(__dirname, "investigation/page.tsx"))).toBe(true);
+    expect(existsSync(resolve(__dirname, "activity/page.tsx"))).toBe(true);
+    expect(existsSync(resolve(__dirname, "admin/page.tsx"))).toBe(true);
   });
 
   it("insights / rules / settings pages remain available", () => {
@@ -117,5 +134,15 @@ describe("camera-first operations UX", () => {
     for (const f of ["Button", "Tabs", "Chip", "KpiCard", "ConfirmDialog", "BarChart"]) {
       expect(existsSync(join(root, "src/components/ui", `${f}.tsx`))).toBe(true);
     }
+  });
+
+  it("graphite tokens are defined without orange glass ambient", () => {
+    const css = read("../../app/globals.css");
+    expect(css).toContain("--background: #0d0e0f");
+    expect(css).toContain("--surface: #141516");
+    expect(css).toContain("--header: #18191a");
+    expect(css).toContain("--primary-action: #3e7772");
+    expect(css).toContain("--critical: #e53935");
+    expect(css).not.toContain("#ff6a2b");
   });
 });

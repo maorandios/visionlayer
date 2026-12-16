@@ -13,6 +13,9 @@ module.exports = {
           elevated: "var(--color-surface-elevated)",
         },
         muted: "var(--color-muted)",
+        header: "var(--color-header)",
+        toolbar: "var(--color-muted)",
+        selected: "var(--color-selected)",
         border: {
           DEFAULT: "var(--color-border)",
           strong: "var(--color-border-strong)",

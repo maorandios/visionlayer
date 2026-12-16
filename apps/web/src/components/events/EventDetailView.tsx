@@ -25,7 +25,15 @@ import {
   severityTone,
   stateTone,
 } from "@/lib/event-workspace";
-import { formatDateTime, objectClassHe, severityHe, stateHe } from "@/lib/format";
+import {
+  confirmReasonHe,
+  formatDateTime,
+  objectClassHe,
+  operatorLabelHe,
+  scenarioIdHe,
+  severityHe,
+  stateHe,
+} from "@/lib/format";
 import { ApiError, api } from "@/lib/api";
 import type { EventActivityItem, EventItem, EventResolutionDisposition, User } from "@/lib/types";
 import { useAuth } from "@/providers/AuthProvider";
@@ -252,14 +260,16 @@ export function EventDetailView({
     contextString(event, "rule_name") ??
     (typeof payload.rule_name === "string" ? payload.rule_name : null);
   const ruleLabel = historicalRule ?? ruleName(event.rule_id);
-  const scenarioLabel =
+  const scenarioRaw =
     contextString(event, "scenario_label_he") ??
     contextString(event, "scenario_id") ??
     (typeof payload.scenario_id === "string" ? payload.scenario_id : null);
-  const confirmationReason =
+  const scenarioLabel = operatorLabelHe(scenarioRaw, scenarioIdHe);
+  const confirmationRaw =
     contextString(event, "confirmation_reason") ??
     contextString(event, "confirm_reason") ??
     payloadString(payload, "confirmation_reason");
+  const confirmationReason = operatorLabelHe(confirmationRaw, confirmReasonHe);
   const geometryName =
     contextString(event, "zone_name") ??
     contextString(event, "line_name") ??

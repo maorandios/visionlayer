@@ -4,11 +4,16 @@ import Link from "next/link";
 import { ChevronLeft, Info, LogOut, User } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
-import { Chip } from "@/components/ui/Chip";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { SectionHeader } from "@/components/ui/SectionHeader";
 import { t } from "@/i18n/he";
-import { NAV_SETTINGS, NAV_SYSTEM_STATUS, availableDevTools } from "@/lib/navigation";
+import {
+  NAV_ADMIN,
+  NAV_INVESTIGATION,
+  NAV_SETTINGS,
+  NAV_SYSTEM_STATUS,
+  availableDevTools,
+} from "@/lib/navigation";
 import { useAuth } from "@/providers/AuthProvider";
 
 function NavRow({
@@ -27,7 +32,7 @@ function NavRow({
   return (
     <Link href={href} className="block">
       <Card className={`flex min-h-16 items-center gap-3 py-3 ${dashed ? "border-dashed" : ""}`}>
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted text-ink">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-sm bg-muted text-ink">
           <Icon className="h-5 w-5" strokeWidth={1.75} aria-hidden />
         </span>
         <div className="min-w-0 flex-1">
@@ -51,6 +56,8 @@ export default function MorePage() {
       <section>
         <SectionHeader title={t("productSection")} />
         <div className="space-y-2">
+          <NavRow href={NAV_INVESTIGATION.href} label={NAV_INVESTIGATION.label} icon={NAV_INVESTIGATION.icon} />
+          <NavRow href={NAV_ADMIN.href} label={NAV_ADMIN.label} icon={NAV_ADMIN.icon} />
           <NavRow href={NAV_SYSTEM_STATUS.href} label={NAV_SYSTEM_STATUS.label} icon={NAV_SYSTEM_STATUS.icon} />
           <NavRow href={NAV_SETTINGS.href} label={NAV_SETTINGS.label} icon={NAV_SETTINGS.icon} />
         </div>
@@ -60,7 +67,7 @@ export default function MorePage() {
         <SectionHeader title={t("systemSection")} />
         <div className="space-y-2">
           <Card className="flex min-h-16 items-center gap-3 py-3">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted text-ink">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-sm bg-muted text-ink">
               <User className="h-5 w-5" strokeWidth={1.75} aria-hidden />
             </span>
             <div className="min-w-0 flex-1">
@@ -82,14 +89,9 @@ export default function MorePage() {
       </section>
 
       {devTools.length > 0 ? (
-        <section className="border-t border-dashed border-border pt-6" data-testid="more-dev-tools">
-          <SectionHeader
-            title={t("devToolsSection")}
-            hint={t("devSimulateHint")}
-            action={<Chip tone="dashed">{t("devToolBadge")}</Chip>}
-            muted
-          />
-          <div className="space-y-2">
+        <section>
+          <SectionHeader title={t("adminSectionDev")} />
+          <div className="space-y-2" data-testid="more-dev-tools">
             {devTools.map((tool) => (
               <NavRow key={tool.key} href={tool.href} label={tool.label} hint={tool.hint} icon={tool.icon} dashed />
             ))}

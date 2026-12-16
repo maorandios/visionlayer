@@ -5,7 +5,6 @@ import { EventCounters } from "@/components/events/EventCounters";
 import { EventDetailView } from "@/components/events/EventDetailView";
 import { EventFilters, type EventFilterModel } from "@/components/events/EventFilters";
 import { EventQueue } from "@/components/events/EventQueue";
-import { PageHeader } from "@/components/ui/PageHeader";
 import { ErrorBlock, LoadingBlock } from "@/components/ui/StateBlock";
 import { api } from "@/lib/api";
 import {
@@ -28,6 +27,10 @@ type Props = {
   mode?: "global" | "camera-queue";
   onSelectEvent?: (eventId: string) => void;
   selectedEventId?: string | null;
+  /** Deep-link initial selection (e.g. /events?event=). */
+  initialEventId?: string | null;
+  /** Optional initial state filter from URL. */
+  initialState?: string | null;
   labReturnTo?: string | null;
 };
 
@@ -38,6 +41,8 @@ export function EventWorkspace({
   mode = "global",
   onSelectEvent,
   selectedEventId: controlledSelectedId,
+  initialEventId = null,
+  initialState = null,
   labReturnTo = null,
 }: Props) {
   const { token, user } = useAuth();
@@ -45,6 +50,7 @@ export function EventWorkspace({
   const { connectionStatus, subscribeRealtime, patchEvent } = useEvents();
   const [filters, setFilters] = useState<EventFilterModel>(() => ({
     camera_id: cameraId,
+    state: initialState || undefined,
     exclude_lab: true,
     sort: "created_at",
     limit: PAGE_SIZE,
@@ -56,8 +62,8 @@ export function EventWorkspace({
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [internalSelected, setInternalSelected] = useState<string | null>(null);
-  const [mobileShowDetail, setMobileShowDetail] = useState(false);
+  const [internalSelected, setInternalSelected] = useState<string | null>(initialEventId);
+  const [mobileShowDetail, setMobileShowDetail] = useState(Boolean(initialEventId));
   const [operators, setOperators] = useState<User[]>([]);
   const selectedId = controlledSelectedId ?? internalSelected;
   const filtersRef = useRef(filters);
@@ -220,8 +226,9 @@ export function EventWorkspace({
         operators={operators.map((o) => ({ id: o.id, username: o.username }))}
         hideCamera={Boolean(cameraId)}
         objectClasses={["person", "car", "truck", "bus", "motorcycle", "bicycle"]}
+        currentUserId={user?.id ?? null}
       />
-      <p className="text-[11px] text-ink-faint" data-testid="event-connection-status">
+      <p className="text-[12px] text-ink-faint" data-testid="event-connection-status">
         {connectionLabel}
       </p>
       <div
@@ -274,30 +281,33 @@ export function EventWorkspace({
 
   return (
     <div
-      className="flex h-[calc(100dvh-5.5rem)] min-h-0 flex-col gap-3"
+      className="flex h-full min-h-0 flex-col overflow-hidden"
       data-testid="event-workspace"
       data-scope="global"
+      dir="rtl"
     >
-      <PageHeader
-        title={t("eventWorkspace")}
-        subtitle={t("eventsSubtitle")}
-        backHref={labReturnTo ?? undefined}
-        backLabel={
-          labReturnTo
-            ? labReturnTo.includes("run=")
-              ? t("backToVideoLabRun")
-              : t("backToVideoLab")
-            : undefined
-        }
-      />
+      <div className="cc-toolbar flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-2">
+        <div className="min-w-0">
+          <h1 className="text-[15px] font-semibold text-ink">{t("eventWorkspace")}</h1>
+          <p className="text-[13px] text-ink-muted">{t("eventsSubtitle")}</p>
+        </div>
+        {labReturnTo ? (
+          <a
+            href={labReturnTo}
+            className="text-[11px] text-accent hover:underline"
+          >
+            {labReturnTo.includes("run=") ? t("backToVideoLabRun") : t("backToVideoLab")}
+          </a>
+        ) : null}
+      </div>
 
       {/*
         Single tree for queue + detail (no duplicate React elements).
         Mobile: toggle panes. Desktop: RTL split — queue on the right, detail beside it.
       */}
-      <div className="flex min-h-0 flex-1 flex-col gap-4 md:flex-row-reverse">
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row-reverse">
         <aside
-          className={`flex w-full shrink-0 flex-col gap-3 md:w-[22rem] xl:w-[26rem] ${
+          className={`flex w-full shrink-0 flex-col gap-2 border-border p-2 md:w-[22rem] md:border-s xl:w-[28rem] ${
             mobileShowDetail ? "hidden md:flex" : "flex"
           }`}
           data-testid="event-workspace-queue"
@@ -306,7 +316,7 @@ export function EventWorkspace({
         </aside>
 
         <section
-          className={`min-h-0 min-w-0 flex-1 overflow-y-auto ${
+          className={`min-h-0 min-w-0 flex-1 overflow-y-auto p-2 ${
             mobileShowDetail ? "flex flex-col" : "hidden md:flex md:flex-col"
           }`}
           data-testid="event-workspace-detail"
@@ -330,7 +340,7 @@ export function EventWorkspace({
             />
           ) : (
             <div
-              className="flex flex-1 items-center justify-center rounded-lg border border-dashed border-border p-8 text-center text-sm text-ink-muted"
+              className="flex flex-1 items-center justify-center border border-dashed border-border p-8 text-center text-sm text-ink-muted"
               data-testid="event-workspace-empty-detail"
             >
               {t("eventSelectHint")}

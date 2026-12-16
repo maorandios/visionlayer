@@ -63,3 +63,44 @@ export function cameraStatusHe(status: string): string {
   if (status === "offline") return "מנותקת";
   return "לא ידוע";
 }
+
+/** Operator-facing scenario / confirmation labels — never show raw identifiers. */
+const SCENARIO_HE: Record<string, string> = {
+  perimeter_intrusion: "חדירה להיקף",
+  boundary_crossing: "חציית גבול",
+  extended_presence: "שהייה חריגה",
+  after_hours_activity: "פעילות מחוץ לשעות המותרות",
+  crowd_threshold: "סף התקהלות",
+  vehicle_in_restricted_zone: "רכב באזור אסור",
+  object_left_behind: "חפץ שנשאר",
+};
+
+const CONFIRM_REASON_HE: Record<string, string> = {
+  finite_segment_intersection: "חציית קו מאומתת",
+  ray_cast_crossing: "חציית קו (קרן)",
+  zone_entry: "כניסה לאזור",
+  zone_exit: "יציאה מאזור",
+  zone_presence: "נוכחות באזור",
+  dwell_exceeded: "חריגת זמן שהייה",
+  count_threshold: "חריגת סף ספירה",
+};
+
+export function scenarioIdHe(value: string | null | undefined): string | null {
+  if (!value) return null;
+  return SCENARIO_HE[value] ?? null;
+}
+
+export function confirmReasonHe(value: string | null | undefined): string | null {
+  if (!value) return null;
+  return CONFIRM_REASON_HE[value] ?? null;
+}
+
+/** Prefer Hebrew label; fall back to mapped id; never return opaque snake_case when mapped. */
+export function operatorLabelHe(
+  raw: string | null | undefined,
+  map: (v: string | null | undefined) => string | null,
+): string | null {
+  if (!raw) return null;
+  if (/[\u0590-\u05FF]/.test(raw)) return raw;
+  return map(raw) ?? raw;
+}

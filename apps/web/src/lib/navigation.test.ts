@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  DESKTOP_RAIL_NAV,
   DRAWER_NAV,
   MOBILE_NAV,
   NAV_MORE,
@@ -17,19 +18,31 @@ const devHub: HubInfo = {
 };
 
 describe("navigation model", () => {
-  it("mobile bottom nav has exactly 5 items in camera-first order", () => {
-    expect(MOBILE_NAV.map((i) => i.label)).toEqual(["מצלמות", "אירועים", "חוקים ואוטומציות", "תובנות", "עוד"]);
+  it("desktop rail has six command-control workspaces", () => {
+    expect(DESKTOP_RAIL_NAV.map((i) => i.label)).toEqual([
+      "שליטה ובקרה",
+      "אירועים",
+      "מצלמות",
+      "חקירה",
+      "פעילות",
+      "ניהול",
+    ]);
   });
 
-  it("drawer lists product areas including system status, with no dev tools mixed in", () => {
-    expect(DRAWER_NAV.map((i) => i.label)).toEqual([
-      "מצלמות",
+  it("mobile bottom nav has exactly 5 items", () => {
+    expect(MOBILE_NAV.map((i) => i.label)).toEqual([
+      "שליטה ובקרה",
       "אירועים",
-      "חוקים ואוטומציות",
-      "תובנות",
-      "מצב המערכת",
-      "הגדרות",
+      "מצלמות",
+      "פעילות",
+      "עוד",
     ]);
+  });
+
+  it("drawer lists product areas including admin and legacy links", () => {
+    expect(DRAWER_NAV.map((i) => i.label)).toContain("שליטה ובקרה");
+    expect(DRAWER_NAV.map((i) => i.label)).toContain("ניהול");
+    expect(DRAWER_NAV.map((i) => i.label)).toContain("הגדרות");
     expect(DRAWER_NAV.some((i) => i.href.startsWith("/dev/"))).toBe(false);
   });
 
@@ -50,16 +63,20 @@ describe("navigation model", () => {
     ).toEqual(["video_lab", "semantic_lab", "benchmarks"]);
   });
 
-  it("active state: cameras home covers / and /cameras, more covers settings + dev", () => {
-    const cameras = MOBILE_NAV[0];
-    expect(isNavActive(cameras, "/")).toBe(true);
-    expect(isNavActive(cameras, "/cameras")).toBe(true);
-    expect(isNavActive(cameras, "/cameras/cam_1")).toBe(true);
-    expect(isNavActive(cameras, "/events")).toBe(false);
-    expect(isNavActive(MOBILE_NAV[2], "/rules/new")).toBe(true);
+  it("active state: control is only /, cameras covers /cameras, admin covers settings", () => {
+    const control = DESKTOP_RAIL_NAV[0];
+    expect(isNavActive(control, "/")).toBe(true);
+    expect(isNavActive(control, "/cameras")).toBe(false);
+    expect(isNavActive(DESKTOP_RAIL_NAV[2], "/cameras")).toBe(true);
+    expect(isNavActive(DESKTOP_RAIL_NAV[2], "/cameras/cam_1")).toBe(true);
+    expect(isNavActive(DESKTOP_RAIL_NAV[1], "/events")).toBe(true);
+    expect(isNavActive(DESKTOP_RAIL_NAV[5], "/settings")).toBe(true);
+    expect(isNavActive(DESKTOP_RAIL_NAV[5], "/admin")).toBe(true);
+    expect(isNavActive(DESKTOP_RAIL_NAV[3], "/dev/semantic-lab")).toBe(true);
+    expect(isNavActive(DESKTOP_RAIL_NAV[4], "/insights")).toBe(true);
     expect(isMoreActive("/settings")).toBe(true);
     expect(isMoreActive("/dev/video-lab")).toBe(true);
-    expect(isMoreActive("/rules")).toBe(false);
+    expect(isMoreActive("/events")).toBe(false);
     expect(isNavActive(NAV_MORE, "/more")).toBe(true);
   });
 });

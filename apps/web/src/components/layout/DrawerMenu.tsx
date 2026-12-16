@@ -42,7 +42,7 @@ export function DrawerMenu({ open, onClose }: Props) {
         onClick={onClose}
       />
       <aside
-        className="glass-strong absolute inset-y-0 left-0 flex w-[min(18.5rem,88vw)] flex-col rounded-e-xl"
+        className="absolute inset-y-0 left-0 flex w-[min(18.5rem,88vw)] flex-col border-e border-border bg-muted"
         role="dialog"
         aria-modal="true"
         aria-label={t("navMenu")}
