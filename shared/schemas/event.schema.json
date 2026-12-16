@@ -2,12 +2,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://visionlayer.local/schemas/event.schema.json",
   "title": "Event",
-  "description": "Product event created by rules or skills from spatial/detection signals.",
+  "description": "Product security event created by rules from spatial/detection signals (Phase 3.3.5D.1).",
   "type": "object",
-  "additionalProperties": false,
+  "additionalProperties": true,
   "required": [
     "id",
-    "schema_version",
     "type",
     "severity",
     "camera_id",
@@ -15,79 +14,44 @@
     "state"
   ],
   "properties": {
-    "id": {
-      "type": "string",
-      "minLength": 1
-    },
-    "schema_version": {
-      "type": "string",
-      "const": "1.0"
-    },
-    "type": {
-      "type": "string",
-      "enum": [
-        "zone_enter",
-        "zone_exit",
-        "line_cross",
-        "loitering",
-        "dwell",
-        "count_threshold",
-        "rule_match"
-      ]
-    },
+    "id": { "type": "string", "minLength": 1 },
+    "schema_version": { "type": "string" },
+    "type": { "type": "string", "minLength": 1 },
     "severity": {
       "type": "string",
       "enum": ["info", "warning", "critical"]
     },
-    "camera_id": {
-      "type": "string",
-      "minLength": 1
-    },
-    "rule_id": {
-      "type": ["string", "null"]
-    },
-    "skill_id": {
-      "type": ["string", "null"]
-    },
-    "object_class": {
-      "type": ["string", "null"]
-    },
-    "track_id": {
-      "type": ["integer", "null"],
-      "minimum": 0
-    },
-    "zone_id": {
-      "type": ["string", "null"]
-    },
-    "confidence": {
-      "type": ["number", "null"],
-      "minimum": 0,
-      "maximum": 1
-    },
-    "started_at": {
-      "type": "string",
-      "format": "date-time"
-    },
-    "ended_at": {
-      "type": ["string", "null"],
-      "format": "date-time"
-    },
+    "camera_id": { "type": "string", "minLength": 1 },
+    "rule_id": { "type": ["string", "null"] },
+    "skill_id": { "type": ["string", "null"] },
+    "object_class": { "type": ["string", "null"] },
+    "track_id": { "type": ["integer", "null"], "minimum": 0 },
+    "zone_id": { "type": ["string", "null"] },
+    "confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+    "started_at": { "type": "string", "format": "date-time" },
+    "ended_at": { "type": ["string", "null"], "format": "date-time" },
     "state": {
       "type": "string",
-      "enum": ["new", "acknowledged", "resolved"]
+      "enum": ["new", "in_progress", "resolved", "acknowledged"],
+      "description": "Product: new|in_progress|resolved. Legacy acknowledged retained for historical rows."
     },
-    "thumbnail_url": {
-      "type": ["string", "null"]
+    "revision": { "type": "integer", "minimum": 1 },
+    "assigned_user_id": { "type": ["string", "null"] },
+    "resolution_disposition": {
+      "type": ["string", "null"],
+      "enum": [
+        null,
+        "confirmed_security_event",
+        "false_alarm",
+        "authorized_activity",
+        "inconclusive"
+      ]
     },
-    "clip_url": {
-      "type": ["string", "null"]
-    },
-    "message_he": {
-      "type": ["string", "null"]
-    },
-    "payload": {
-      "type": "object",
-      "additionalProperties": true
-    }
+    "context": { "type": "object", "additionalProperties": true },
+    "message_he": { "type": ["string", "null"] },
+    "payload": { "type": "object", "additionalProperties": true },
+    "media_status": { "type": "string" },
+    "has_snapshot": { "type": "boolean" },
+    "has_clip": { "type": "boolean" }
   }
 }

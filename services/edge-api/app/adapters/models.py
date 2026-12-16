@@ -257,7 +257,36 @@ class Event(Base):
     source_analysis_run_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     message_he: Mapped[str | None] = mapped_column(Text, nullable=True)
     payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    # Phase 3.3.5D.1 — lifecycle / assignment / historical freeze
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    assigned_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    first_acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    first_response_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_by_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    resolution_disposition: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    resolution_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    context_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class EventActivity(Base):
+    """Append-only operator/system activity log for a security event."""
+
+    __tablename__ = "event_activities"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    actor_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    actor_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    actor_origin: Mapped[str] = mapped_column(String(32), nullable=False, default="system")
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    previous_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    new_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

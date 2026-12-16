@@ -318,6 +318,9 @@ class RuleTestStatusResponse(BaseModel):
     expires_at: datetime | None = None
     matches: list[RuleTestMatch] = Field(default_factory=list)
     match_count: int = 0
+    stale_stop_ignored: bool | None = None
+    stale_session: bool | None = None
+    active_session_id: str | None = None
 
 
 # --- Events ---
@@ -344,11 +347,96 @@ class EventResponse(BaseModel):
     source_analysis_run_id: str | None = None
     has_snapshot: bool = False
     has_clip: bool = False
+    # Phase 3.3.5D.1
+    revision: int = 1
+    assigned_user_id: str | None = None
+    first_acknowledged_at: datetime | None = None
+    first_response_at: datetime | None = None
+    resolved_at: datetime | None = None
+    resolved_by_user_id: str | None = None
+    resolution_disposition: str | None = None
+    resolution_reason: str | None = None
+    context: dict[str, Any] = Field(default_factory=dict)
 
 
 class EventAckResponse(BaseModel):
     id: str
     state: str
+    revision: int = 1
+
+
+class EventListResponse(BaseModel):
+    items: list[EventResponse]
+    next_cursor: str | None = None
+    has_more: bool = False
+
+
+class EventCountsResponse(BaseModel):
+    total: int
+    by_state: dict[str, int]
+
+
+class EventActivityResponse(BaseModel):
+    id: str
+    event_id: str
+    actor_user_id: str | None = None
+    actor_username: str | None = None
+    actor_origin: str = "system"
+    action: str
+    previous: dict[str, Any] = Field(default_factory=dict)
+    new: dict[str, Any] = Field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class EventClaimRequest(BaseModel):
+    expected_revision: int | None = None
+
+
+class EventAssignRequest(BaseModel):
+    assignee_user_id: str = Field(min_length=1)
+    note: str | None = Field(default=None, max_length=2000)
+    expected_revision: int | None = None
+
+
+class EventNoteRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    expected_revision: int | None = None
+
+
+class EventResolveRequest(BaseModel):
+    disposition: str = Field(min_length=1)
+    reason: str | None = Field(default=None, max_length=4000)
+    expected_revision: int | None = None
+
+
+class EventReopenRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=4000)
+    expected_revision: int | None = None
+
+
+class EventReconcileRequest(BaseModel):
+    """Client resumes after WS reconnect — returns events newer than cursor."""
+
+    since_created_at: datetime | None = None
+    since_id: str | None = None
+    known: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Optional [{id, revision}] for stale detection",
+    )
+    limit: int = Field(default=100, ge=1, le=200)
+
+
+class EventReconcileResponse(BaseModel):
+    events: list[EventResponse]
+    stale_ids: list[str] = Field(default_factory=list)
+    server_time: datetime
+
+
+class RuleTestStopRequest(BaseModel):
+    """Optional session ownership — stale stops must not kill a newer session."""
+
+    session_id: str | None = None
 
 
 # --- Simulation ---

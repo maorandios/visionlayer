@@ -13,12 +13,13 @@ describe("camera AI Test UX", () => {
     expect(cameraCapabilities({ id: "vcam_x", status: "online" }).isTestSource).toBe(true);
   });
 
-  it("CameraOpsPanel hosts בדיקת AI and scopes Activity/Events to latest run", () => {
+  it("CameraOpsPanel hosts בדיקת AI; Activity scopes to latest run; Events use workspace", () => {
     const panel = read("components/operations/CameraOpsPanel.tsx");
     expect(panel).toContain("CameraAiTestBar");
     expect(panel).toContain("analysisRunId");
-    expect(panel).toContain("scopeEventsToRun");
     expect(panel).toContain("latestRunId");
+    expect(panel).toContain("EventWorkspace");
+    expect(panel).toContain('mode="camera-queue"');
   });
 
   it("AI Test bar polls camera ai-test status and prevents duplicate starts while running", () => {

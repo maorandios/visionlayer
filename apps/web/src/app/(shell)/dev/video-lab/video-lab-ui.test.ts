@@ -42,8 +42,13 @@ describe("video lab UI", () => {
 
   it("events list preserves returnTo for lab navigation", () => {
     const src = readFileSync(resolve(__dirname, "../../events/page.tsx"), "utf8");
+    const workspace = readFileSync(
+      resolve(__dirname, "../../../../components/events/EventWorkspace.tsx"),
+      "utf8",
+    );
     expect(src).toContain("returnTo");
-    expect(src).toContain("backToVideoLabRun");
     expect(src).toContain("/dev/video-lab");
+    expect(src).toContain("labReturnTo");
+    expect(workspace).toContain("backToVideoLabRun");
   });
 });

@@ -10,15 +10,16 @@ const OBJECT_HE: Record<string, string> = {
 };
 
 const SEVERITY_HE: Record<string, string> = {
-  info: "מידע",
-  warning: "אזהרה",
-  critical: "קריטי",
+  info: "נמוכה",
+  warning: "בינונית",
+  critical: "קריטית",
 };
 
 const STATE_HE: Record<string, string> = {
   new: "חדש",
-  acknowledged: "אושר",
-  resolved: "טופל",
+  in_progress: "בטיפול",
+  acknowledged: "אושר (מסמך ישן)",
+  resolved: "סגור",
 };
 
 export function objectClassHe(value: string | null | undefined): string {

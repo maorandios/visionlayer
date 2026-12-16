@@ -1,12 +1,12 @@
 ﻿"use client";
 
 import { ArrowRight, MoreVertical } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ActivityPanel } from "@/components/operations/ActivityPanel";
 import { CameraAiTestBar } from "@/components/operations/CameraAiTestBar";
 import { EventDetailView } from "@/components/events/EventDetailView";
-import { EventTimeline } from "@/components/events/EventTimeline";
+import { EventWorkspace } from "@/components/events/EventWorkspace";
 import { CameraGeometriesSection } from "@/components/operations/CameraGeometriesSection";
 import { RulesList } from "@/components/rules/RulesList";
 import { RuleWizard } from "@/components/rules/wizard/RuleWizard";
@@ -18,7 +18,6 @@ import { Tabs } from "@/components/ui/Tabs";
 import { t } from "@/i18n/he";
 import { api } from "@/lib/api";
 import { cameraCapabilities } from "@/lib/camera-capabilities";
-import { scopeEventsToRun } from "@/lib/events-run-scope";
 import { cameraStatusHe } from "@/lib/format";
 import type { OpsTab } from "@/components/operations/ops-url";
 import { OPS_TABS } from "@/components/operations/ops-url";
@@ -96,20 +95,13 @@ export function CameraOpsPanel({
   const searchParams = useSearchParams();
   const { token } = useAuth();
   const { ruleName, ruleNames, zoneName, refresh: refreshCatalog } = useCatalog();
-  const { events, refresh: refreshEvents } = useEvents();
+  const { refresh: refreshEvents } = useEvents();
   const { showToast } = useToast();
   const virtualCam = isVirtualCamera(camera);
   const caps = cameraCapabilities(camera);
   const [aiStatus, setAiStatus] = useState<CameraAiTestStatus | null>(null);
   const [aiRefreshKey, setAiRefreshKey] = useState(0);
   const latestRunId = aiStatus?.latest_successful_run?.id ?? null;
-
-  const cameraEvents = useMemo(() => {
-    const forCam = events.filter((e) => e.camera_id === camera.id);
-    if (!caps.supportsManualAnalysis) return forCam;
-    // Same authoritative latest_successful_run concept as global Events.
-    return scopeEventsToRun(forCam, camera.id, latestRunId);
-  }, [events, camera.id, caps.supportsManualAnalysis, latestRunId]);
 
   const [view, setView] = useState<PanelView>({ kind: "main" });
   const [menuOpen, setMenuOpen] = useState(false);
@@ -446,28 +438,11 @@ export function CameraOpsPanel({
 
         {tab === "events" ? (
           <div className="space-y-3" data-testid="camera-tab-events">
-            <EventTimeline
-              key={`events-${latestRunId ?? "none"}-${aiRefreshKey}`}
-              events={cameraEvents}
-              emptyMessage={
-                caps.supportsManualAnalysis && !latestRunId
-                  ? t("aiTestEventsEmpty")
-                  : caps.supportsManualAnalysis && latestRunId
-                    ? t("aiTestEventsNoneThisRun")
-                    : t("noEventsForCamera")
-              }
-              emptyHint={
-                caps.supportsManualAnalysis && !latestRunId
-                  ? t("aiTestActivityEmptyHint")
-                  : t("eventsEmptyHintCamera")
-              }
-              emptyAction={
-                <Button variant="secondary" size="sm" onClick={() => onTabChange("rules")}>
-                  {t("goToRules")}
-                </Button>
-              }
-              ruleName={ruleName}
-              onSelect={(eventId) => setView({ kind: "event", eventId })}
+            <EventWorkspace
+              key={`events-${camera.id}-${aiRefreshKey}`}
+              mode="camera-queue"
+              cameraId={camera.id}
+              onSelectEvent={(eventId) => setView({ kind: "event", eventId })}
             />
           </div>
         ) : null}

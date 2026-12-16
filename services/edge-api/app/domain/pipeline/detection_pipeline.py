@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from dataclasses import replace
@@ -30,6 +31,8 @@ from app.domain.spatial.line_tracker import LineCrossingTracker
 from app.domain.spatial.lines import edge_slack_from_bbox
 from app.domain.spatial.reference_point import build_reference
 from app.domain.spatial.trajectory import TrajectoryStore
+from app.domain.events.context import build_historical_context
+from app.domain.events.lifecycle import record_system_created
 from app.domain.vision_taxonomy import class_matches_filter, family_of
 from app.domain.zones.geometry import detection_in_zone
 
@@ -175,6 +178,8 @@ class DetectionPipeline:
         # Presence/dwell cooldown scoped per (rule_id, track_id) so a new object
         # can alert immediately while the previous one is still cooling down.
         self._rule_track_cooldown: dict[tuple[str, int], datetime] = {}
+        # Serialize overlapping live + bus/simulate batches per camera (cooldown TOCTOU).
+        self._batch_locks: dict[str, asyncio.Lock] = {}
 
     def clear_run_dedupe(self, analysis_run_id: str | None = None) -> None:
         """Clear once-per-track fire keys for a run (or all).
@@ -235,6 +240,35 @@ class DetectionPipeline:
         valid.sort(key=lambda d: (float(d.get("timestamp") or 0.0), int(d.get("track_id") or 0)))
 
         camera_id = str(valid[0]["camera_id"])
+        lock = self._batch_locks.setdefault(camera_id, asyncio.Lock())
+        async with lock:
+            return await self._handle_batch_locked(
+                valid,
+                camera_id=camera_id,
+                once_per_track=once_per_track,
+                metrics_scope=metrics_scope,
+                analysis_run_id=analysis_run_id,
+                finalize=finalize,
+                allow_stale_expiry=allow_stale_expiry,
+                emit_exit_rules=emit_exit_rules,
+                rules_override=rules_override,
+                match_sink=match_sink,
+            )
+
+    async def _handle_batch_locked(
+        self,
+        valid: list[dict[str, Any]],
+        *,
+        camera_id: str,
+        once_per_track: bool,
+        metrics_scope: str,
+        analysis_run_id: str | None,
+        finalize: bool,
+        allow_stale_expiry: bool,
+        emit_exit_rules: bool,
+        rules_override: list[RuleSnapshot] | None,
+        match_sink: list[dict[str, Any]] | None,
+    ) -> list[str]:
         metrics_ctx = MetricsContext(scope=metrics_scope, analysis_run_id=analysis_run_id)
         async with self._session_factory() as session:
             assert isinstance(session, AsyncSession)
@@ -685,6 +719,38 @@ class DetectionPipeline:
                                 self._rule_track_cooldown[(match.rule_id, track_id_int)] = at
                         continue
 
+                    geom_pts = None
+                    if matching_spatial is not None and getattr(matching_spatial, "geometry_snapshot", None):
+                        geom_pts = matching_spatial.geometry_snapshot
+                    elif match.zone_id:
+                        zobj = next((z for z in enabled_zones if z.id == match.zone_id), None)
+                        geom_pts = list(zobj.points_json) if zobj is not None else None
+                    elif match.line_id:
+                        lobj = next((ln for ln in enabled_lines if ln.id == match.line_id), None)
+                        geom_pts = list(lobj.points_json) if lobj is not None else None
+                    traj = None
+                    conf_reason = None
+                    if matching_spatial is not None:
+                        diag = matching_spatial.diagnostic_dict()
+                        traj = diag.get("trajectory")
+                        conf_reason = diag.get("confirmation_reason")
+                    context = build_historical_context(
+                        camera_id=camera_id,
+                        camera_name=getattr(camera, "name", None),
+                        match=match,
+                        rule_snap=rule_snap,
+                        object_class=object_class,
+                        object_family=object_family if isinstance(object_family, str) else None,
+                        zone_id=match.zone_id,
+                        zone_name=zone_names.get(match.zone_id) if match.zone_id else None,
+                        line_id=match.line_id,
+                        line_name=line_names.get(match.line_id) if match.line_id else None,
+                        geometry_points=geom_pts,
+                        direction=match.direction,
+                        confirmation_reason=conf_reason,
+                        trajectory=traj,
+                        trigger_at_iso=at.isoformat(),
+                    )
                     event = Event(
                         id=event_id,
                         camera_id=camera_id,
@@ -700,10 +766,13 @@ class DetectionPipeline:
                         state="new",
                         message_he=match.message_he,
                         payload_json=payload,
+                        context_json=context,
+                        revision=1,
                         # Run ownership is fixed at create time (not during Event Media).
                         source_analysis_run_id=analysis_run_id,
                     )
                     session.add(event)
+                    await record_system_created(session, event)
                     rule_row = rule_row_by_id.get(match.rule_id)
                     if rule_row is not None:
                         rule_row.last_triggered_at = at
@@ -907,9 +976,22 @@ class DetectionPipeline:
                             state="new",
                             message_he=match.message_he,
                             payload_json=payload,
+                            context_json={
+                                "camera_id": camera_id,
+                                "camera_name": getattr(camera, "name", None),
+                                "rule_id": match.rule_id,
+                                "rule_name": match.rule_name,
+                                "event_type": match.event_type,
+                                "severity": match.severity,
+                                "object_class": cls,
+                                "zone_id": match.zone_id,
+                                "trigger_at": exit_at.isoformat(),
+                            },
+                            revision=1,
                             source_analysis_run_id=analysis_run_id,
                         )
                         session.add(event)
+                        await record_system_created(session, event)
                         rule_row = rule_row_by_id.get(match.rule_id)
                         if rule_row is not None:
                             rule_row.last_triggered_at = exit_at
@@ -1091,9 +1173,21 @@ class DetectionPipeline:
                                 "finalized": True,
                                 "stream_end": True,
                             },
+                            context_json={
+                                "camera_id": camera_id,
+                                "rule_id": match.rule_id,
+                                "rule_name": match.rule_name,
+                                "event_type": match.event_type,
+                                "severity": match.severity,
+                                "object_class": cls,
+                                "zone_id": match.zone_id,
+                                "trigger_at": exit_at.isoformat(),
+                            },
+                            revision=1,
                             source_analysis_run_id=analysis_run_id,
                         )
                         session.add(event)
+                        await record_system_created(session, event)
                         rule_row = rule_row_by_id.get(match.rule_id)
                         if rule_row is not None:
                             rule_row.last_triggered_at = exit_at

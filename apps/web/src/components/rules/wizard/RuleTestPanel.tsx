@@ -35,6 +35,7 @@ export function RuleTestPanel({
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // Refs so unmount cleanup can stop an active session (state alone is stale in [] effect).
   const runningRef = useRef(false);
+  const sessionIdRef = useRef<string | null>(null);
   const cameraIdRef = useRef(state.cameraId);
   const tokenRef = useRef(token);
   cameraIdRef.current = state.cameraId;
@@ -50,8 +51,9 @@ export function RuleTestPanel({
   const stopTest = useCallback(async () => {
     if (!token || !state.cameraId) return;
     stopPoll();
+    const sid = sessionIdRef.current;
     try {
-      const status = await api.ruleTest.stop(token, state.cameraId);
+      const status = await api.ruleTest.stop(token, state.cameraId, sid);
       const list = (status.matches ?? []) as MatchRow[];
       setMatches(list);
       const verified = list.length > 0;
@@ -61,6 +63,7 @@ export function RuleTestPanel({
       setError(e instanceof Error ? e.message : "עצירת הבדיקה נכשלה.");
     } finally {
       runningRef.current = false;
+      sessionIdRef.current = null;
       setRunning(false);
     }
   }, [token, state.cameraId, stopPoll, onVerifiedChange, update]);
@@ -70,8 +73,10 @@ export function RuleTestPanel({
       stopPoll();
       const t = tokenRef.current;
       const cam = cameraIdRef.current;
+      const sid = sessionIdRef.current;
       if (t && cam && runningRef.current) {
-        void api.ruleTest.stop(t, cam).catch(() => undefined);
+        // Pass session_id so a stale unmount never stops a newer tab's session.
+        void api.ruleTest.stop(t, cam, sid).catch(() => undefined);
       }
     };
   }, [stopPoll]);
@@ -118,6 +123,7 @@ export function RuleTestPanel({
       });
       setCameraLive(start.camera_live ?? null);
       setExpiresAt(start.expires_at ?? null);
+      sessionIdRef.current = start.session_id ?? null;
       runningRef.current = true;
       setRunning(true);
       stopPoll();

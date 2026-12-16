@@ -35,3 +35,15 @@ async def logout(_user: CurrentUser = Depends(get_current_user)) -> dict:
 @router.get("/me", response_model=UserResponse)
 async def me(user: CurrentUser = Depends(get_current_user)) -> UserResponse:
     return UserResponse(id=user.id, username=user.username, role=user.role)
+
+
+@router.get("/users", response_model=list[UserResponse])
+async def list_users(
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[UserResponse]:
+    """Operator directory for assignment — no password hashes."""
+    if user.role not in {"admin", "supervisor"}:
+        raise AppError("אין הרשאה לרשימת משתמשים", code="forbidden", status_code=403)
+    rows = (await db.execute(select(User).order_by(User.username.asc()))).scalars().all()
+    return [UserResponse(id=u.id, username=u.username, role=u.role) for u in rows]

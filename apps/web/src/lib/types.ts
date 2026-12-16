@@ -189,7 +189,66 @@ export type EventItem = {
   source_analysis_run_id?: string | null;
   has_snapshot?: boolean;
   has_clip?: boolean;
+  /** Phase 3.3.5D.1 — concurrency / lifecycle (optional for older payloads). */
+  revision?: number;
+  assigned_user_id?: string | null;
+  first_acknowledged_at?: string | null;
+  first_response_at?: string | null;
+  resolved_at?: string | null;
+  resolved_by_user_id?: string | null;
+  resolution_disposition?: string | null;
+  resolution_reason?: string | null;
+  context?: Record<string, unknown>;
 };
+
+export type EventListEnvelope = {
+  items: EventItem[];
+  next_cursor: string | null;
+  has_more: boolean;
+};
+
+export type EventCounts = {
+  total: number;
+  by_state: Record<string, number>;
+};
+
+export type EventActivityItem = {
+  id: string;
+  event_id: string;
+  actor_user_id?: string | null;
+  actor_username?: string | null;
+  actor_origin?: string;
+  action: string;
+  previous?: Record<string, unknown>;
+  new?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+  created_at: string;
+};
+
+export type EventListParams = {
+  camera_id?: string;
+  state?: string;
+  severity?: string;
+  scenario_id?: string;
+  type?: string;
+  object_class?: string;
+  object_family?: string;
+  assigned_user_id?: string;
+  disposition?: string;
+  created_from?: string;
+  created_to?: string;
+  exclude_lab?: boolean;
+  sort?: "created_at" | "severity";
+  limit?: number;
+  cursor?: string;
+  as_list?: boolean;
+};
+
+export type EventResolutionDisposition =
+  | "confirmed_security_event"
+  | "false_alarm"
+  | "authorized_activity"
+  | "inconclusive";
 
 // ---- Metrics (mirrors services/edge-api/app/api/metrics_schemas.py) ----
 
@@ -263,6 +322,7 @@ export type MetricsBreakdown = {
 
 export type WsMessage =
   | { type: "event.created"; event: EventItem }
+  | { type: "event.updated"; event: EventItem }
   | { type: string; event?: EventItem };
 
 export type {

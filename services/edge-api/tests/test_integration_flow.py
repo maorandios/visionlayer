@@ -249,4 +249,5 @@ async def test_ack_event(client: AsyncClient, auth_headers: dict) -> None:
     event_id = created.json()["event_ids"][0]
     ack = await client.patch(f"/api/v1/events/{event_id}/acknowledge", headers=auth_headers)
     assert ack.status_code == 200
-    assert ack.json()["state"] == "acknowledged"
+    # Phase 3.3.5D.1: acknowledge is a claim alias → in_progress (not a confirmed threat).
+    assert ack.json()["state"] == "in_progress"

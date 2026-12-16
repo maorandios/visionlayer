@@ -44,4 +44,24 @@ describe("realtime events", () => {
     expect(nextReconnectDelayMs(20000)).toBe(30000);
     expect(nextReconnectDelayMs(30000)).toBe(30000);
   });
+
+  it("applies event.updated by revision", () => {
+    const prev = [{ ...sample("e1"), revision: 1, state: "new" }];
+    const { events, updated } = applyWsMessage(prev, {
+      type: "event.updated",
+      event: { ...sample("e1"), revision: 2, state: "in_progress" },
+    });
+    expect(updated?.state).toBe("in_progress");
+    expect(events[0]?.revision).toBe(2);
+  });
+
+  it("ignores stale event.updated revisions", () => {
+    const prev = [{ ...sample("e1"), revision: 3, state: "in_progress" }];
+    const { events } = applyWsMessage(prev, {
+      type: "event.updated",
+      event: { ...sample("e1"), revision: 2, state: "new" },
+    });
+    expect(events[0]?.revision).toBe(3);
+    expect(events[0]?.state).toBe("in_progress");
+  });
 });

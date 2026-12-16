@@ -76,3 +76,8 @@ async def websocket_events(
 
 async def broadcast_event_created(event_payload: dict[str, Any]) -> None:
     await event_connections.broadcast({"type": "event.created", "event": event_payload})
+
+
+async def broadcast_event_updated(event_payload: dict[str, Any]) -> None:
+    """Lifecycle / media changes — clients should prefer higher ``revision``."""
+    await event_connections.broadcast({"type": "event.updated", "event": event_payload})

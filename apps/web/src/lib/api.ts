@@ -1,6 +1,11 @@
 import type {
   Camera,
+  EventActivityItem,
+  EventCounts,
   EventItem,
+  EventListEnvelope,
+  EventListParams,
+  EventResolutionDisposition,
   HubInfo,
   Line,
   LiveStatus,
@@ -75,6 +80,33 @@ function metricQuery(filters: MetricFilters, extra: Record<string, string> = {})
   return s ? `?${s}` : "";
 }
 
+function eventListQuery(params: EventListParams = {}): string {
+  const q = new URLSearchParams();
+  const entries: Array<[string, string | number | boolean | undefined | null]> = [
+    ["camera_id", params.camera_id],
+    ["state", params.state],
+    ["severity", params.severity],
+    ["scenario_id", params.scenario_id],
+    ["type", params.type],
+    ["object_class", params.object_class],
+    ["object_family", params.object_family],
+    ["assigned_user_id", params.assigned_user_id],
+    ["disposition", params.disposition],
+    ["created_from", params.created_from],
+    ["created_to", params.created_to],
+    ["exclude_lab", params.exclude_lab ? "true" : undefined],
+    ["sort", params.sort],
+    ["limit", params.limit],
+    ["cursor", params.cursor],
+    ["as_list", params.as_list === false ? "false" : params.as_list === true ? "true" : undefined],
+  ];
+  for (const [key, value] of entries) {
+    if (value !== undefined && value !== null && value !== "") q.set(key, String(value));
+  }
+  const s = q.toString();
+  return s ? `?${s}` : "";
+}
+
 export const api = {
   baseUrl: API_BASE,
   wsEventsUrl(token: string) {
@@ -111,6 +143,12 @@ export const api = {
 
   me(token: string) {
     return request<User>("/api/v1/auth/me", {}, token);
+  },
+
+  users: {
+    list(token: string) {
+      return request<User[]>("/api/v1/auth/users", {}, token);
+    },
   },
 
   cameras: {
@@ -320,12 +358,20 @@ export const api = {
         match_count?: number;
       }>(`/api/v1/cameras/${cameraId}/rule-test/status`, {}, token);
     },
-    stop(token: string, cameraId: string) {
+    stop(token: string, cameraId: string, sessionId?: string | null) {
       return request<{
         active: boolean;
+        session_id?: string | null;
         matches?: Array<Record<string, unknown>>;
         match_count?: number;
-      }>(`/api/v1/cameras/${cameraId}/rule-test/stop`, { method: "POST" }, token);
+      }>(
+        `/api/v1/cameras/${cameraId}/rule-test/stop`,
+        {
+          method: "POST",
+          body: JSON.stringify(sessionId ? { session_id: sessionId } : {}),
+        },
+        token,
+      );
     },
   },
 
@@ -337,19 +383,104 @@ export const api = {
   },
 
   events: {
-    list(token: string, params?: { camera_id?: string; state?: string; limit?: number }) {
+    list(token: string, params?: EventListParams): Promise<EventItem[]> {
+      const q = eventListQuery({ ...params, as_list: params?.as_list !== false });
+      return request<EventItem[]>(`/api/v1/events${q}`, {}, token);
+    },
+    listPage(token: string, params?: EventListParams): Promise<EventListEnvelope> {
+      const q = eventListQuery({ ...params, as_list: false });
+      return request<EventListEnvelope>(`/api/v1/events${q}`, {}, token);
+    },
+    counts(
+      token: string,
+      params?: { camera_id?: string; severity?: string; exclude_lab?: boolean },
+    ) {
       const q = new URLSearchParams();
       if (params?.camera_id) q.set("camera_id", params.camera_id);
-      if (params?.state) q.set("state", params.state);
-      if (params?.limit) q.set("limit", String(params.limit));
+      if (params?.severity) q.set("severity", params.severity);
+      if (params?.exclude_lab) q.set("exclude_lab", "true");
       const suffix = q.toString() ? `?${q}` : "";
-      return request<EventItem[]>(`/api/v1/events${suffix}`, {}, token);
+      return request<EventCounts>(`/api/v1/events/counts${suffix}`, {}, token);
+    },
+    reconcile(
+      token: string,
+      body: {
+        since_created_at?: string | null;
+        since_id?: string | null;
+        known?: Array<{ id: string; revision: number }>;
+        limit?: number;
+      },
+    ) {
+      return request<{
+        events: EventItem[];
+        stale_ids: string[];
+        server_time: string;
+      }>(`/api/v1/events/reconcile`, { method: "POST", body: JSON.stringify(body) }, token);
     },
     get(token: string, id: string) {
       return request<EventItem>(`/api/v1/events/${id}`, {}, token);
     },
+    activity(token: string, id: string) {
+      return request<EventActivityItem[]>(`/api/v1/events/${id}/activity`, {}, token);
+    },
+    claim(token: string, id: string, expectedRevision?: number | null) {
+      return request<EventItem>(
+        `/api/v1/events/${id}/claim`,
+        {
+          method: "POST",
+          body: JSON.stringify({ expected_revision: expectedRevision ?? null }),
+        },
+        token,
+      );
+    },
+    assign(
+      token: string,
+      id: string,
+      body: { assignee_user_id: string; note?: string; expected_revision?: number | null },
+    ) {
+      return request<EventItem>(
+        `/api/v1/events/${id}/assign`,
+        { method: "POST", body: JSON.stringify(body) },
+        token,
+      );
+    },
+    addNote(token: string, id: string, text: string, expectedRevision?: number | null) {
+      return request<EventItem>(
+        `/api/v1/events/${id}/notes`,
+        {
+          method: "POST",
+          body: JSON.stringify({ text, expected_revision: expectedRevision ?? null }),
+        },
+        token,
+      );
+    },
+    resolve(
+      token: string,
+      id: string,
+      body: {
+        disposition: EventResolutionDisposition | string;
+        reason?: string | null;
+        expected_revision?: number | null;
+      },
+    ) {
+      return request<EventItem>(
+        `/api/v1/events/${id}/resolve`,
+        { method: "POST", body: JSON.stringify(body) },
+        token,
+      );
+    },
+    reopen(token: string, id: string, reason: string, expectedRevision?: number | null) {
+      return request<EventItem>(
+        `/api/v1/events/${id}/reopen`,
+        {
+          method: "POST",
+          body: JSON.stringify({ reason, expected_revision: expectedRevision ?? null }),
+        },
+        token,
+      );
+    },
     acknowledge(token: string, id: string) {
-      return request<{ id: string; state: string }>(
+      return request<{ id: string; state: string; revision?: number }>(
         `/api/v1/events/${id}/acknowledge`,
         { method: "PATCH" },
         token,

@@ -20,6 +20,7 @@ from app.api.schemas import (
     RuleTestStartRequest,
     RuleTestStartResponse,
     RuleTestStatusResponse,
+    RuleTestStopRequest,
 )
 from app.core.deps import CurrentUser, get_current_user
 from app.core.errors import NotFoundError, ValidationAppError
@@ -30,13 +31,23 @@ router = APIRouter(prefix="/api/v1/cameras/{camera_id}/rule-test", tags=["rule-t
 def _status_response(data: dict[str, Any] | None) -> RuleTestStatusResponse:
     if data is None:
         return RuleTestStatusResponse(active=False)
+    matches_raw = data.get("matches") or []
+    matches: list[RuleTestMatch] = []
+    for m in matches_raw:
+        try:
+            matches.append(RuleTestMatch(**m) if isinstance(m, dict) else m)
+        except Exception:
+            continue
     return RuleTestStatusResponse(
         active=bool(data["active"]),
         session_id=data.get("session_id"),
         started_at=data.get("started_at"),
         expires_at=data.get("expires_at"),
-        matches=[RuleTestMatch(**m) for m in data.get("matches", [])],
+        matches=matches,
         match_count=int(data.get("match_count", 0)),
+        stale_stop_ignored=data.get("stale_stop_ignored"),
+        stale_session=data.get("stale_session"),
+        active_session_id=data.get("active_session_id"),
     )
 
 
@@ -80,17 +91,20 @@ async def start_rule_test(
 async def rule_test_status(
     camera_id: str,
     request: Request,
+    session_id: str | None = None,
     _user: CurrentUser = Depends(get_current_user),
 ) -> RuleTestStatusResponse:
     manager = get_manager(request)
-    return _status_response(manager.get_rule_test_status(camera_id))
+    return _status_response(manager.get_rule_test_status(camera_id, session_id=session_id))
 
 
 @router.post("/stop", response_model=RuleTestStatusResponse)
 async def stop_rule_test(
     camera_id: str,
     request: Request,
+    body: RuleTestStopRequest | None = None,
     _user: CurrentUser = Depends(get_current_user),
 ) -> RuleTestStatusResponse:
     manager = get_manager(request)
-    return _status_response(manager.stop_rule_test(camera_id))
+    session_id = body.session_id if body else None
+    return _status_response(manager.stop_rule_test(camera_id, session_id=session_id))

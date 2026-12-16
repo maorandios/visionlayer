@@ -412,21 +412,52 @@ class LiveCameraManager:
         self._rule_tests[camera_id] = session
         return session
 
-    def stop_rule_test(self, camera_id: str) -> dict[str, Any] | None:
-        """Stop + release the camera's test; returns its final status (None if none existed)."""
-        session = self._rule_tests.pop(camera_id, None)
+    def stop_rule_test(
+        self, camera_id: str, *, session_id: str | None = None
+    ) -> dict[str, Any] | None:
+        """Stop + release the camera's test; returns its final status (None if none existed).
+
+        When ``session_id`` is provided, a stale stop from an older browser tab must
+        **not** stop a newer session that replaced it.
+        """
+        session = self._rule_tests.get(camera_id)
         if session is None:
             return None
+        if session_id is not None and session.session_id != session_id:
+            # Stale stop — leave the active (newer) session running.
+            return {
+                "active": session.active,
+                "session_id": session.session_id,
+                "started_at": session.started_at,
+                "expires_at": session.expires_at,
+                "matches": list(session.matches),
+                "match_count": len(session.matches) + session.match_overflow,
+                "stale_stop_ignored": True,
+            }
+        self._rule_tests.pop(camera_id, None)
         final = session.status()
         session.stop()
         final["active"] = False
         return final
 
-    def get_rule_test_status(self, camera_id: str) -> dict[str, Any] | None:
+    def get_rule_test_status(
+        self, camera_id: str, *, session_id: str | None = None
+    ) -> dict[str, Any] | None:
         """Status of the camera's test; expired sessions auto-stop but stay readable until stopped."""
         session = self._rule_tests.get(camera_id)
         if session is None:
             return None
+        if session_id is not None and session.session_id != session_id:
+            return {
+                "active": False,
+                "session_id": session_id,
+                "started_at": None,
+                "expires_at": None,
+                "matches": [],
+                "match_count": 0,
+                "stale_session": True,
+                "active_session_id": session.session_id,
+            }
         return session.status()
 
     async def _feed_rule_test(self, camera_id: str, detections: list[dict[str, Any]]) -> None:
