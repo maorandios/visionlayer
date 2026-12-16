@@ -33,6 +33,12 @@ export function RuleTestPanel({
   const [cameraLive, setCameraLive] = useState<boolean | null>(null);
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Refs so unmount cleanup can stop an active session (state alone is stale in [] effect).
+  const runningRef = useRef(false);
+  const cameraIdRef = useRef(state.cameraId);
+  const tokenRef = useRef(token);
+  cameraIdRef.current = state.cameraId;
+  tokenRef.current = token;
 
   const stopPoll = useCallback(() => {
     if (pollRef.current) {
@@ -54,6 +60,7 @@ export function RuleTestPanel({
     } catch (e) {
       setError(e instanceof Error ? e.message : "עצירת הבדיקה נכשלה.");
     } finally {
+      runningRef.current = false;
       setRunning(false);
     }
   }, [token, state.cameraId, stopPoll, onVerifiedChange, update]);
@@ -61,12 +68,13 @@ export function RuleTestPanel({
   useEffect(() => {
     return () => {
       stopPoll();
-      if (token && state.cameraId && running) {
-        void api.ruleTest.stop(token, state.cameraId).catch(() => undefined);
+      const t = tokenRef.current;
+      const cam = cameraIdRef.current;
+      if (t && cam && runningRef.current) {
+        void api.ruleTest.stop(t, cam).catch(() => undefined);
       }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- cleanup on unmount only
-  }, []);
+  }, [stopPoll]);
 
   async function ensureZoneForDraft(): Promise<typeof state> {
     let working = state;
@@ -110,6 +118,7 @@ export function RuleTestPanel({
       });
       setCameraLive(start.camera_live ?? null);
       setExpiresAt(start.expires_at ?? null);
+      runningRef.current = true;
       setRunning(true);
       stopPoll();
       pollRef.current = setInterval(() => {
@@ -119,6 +128,7 @@ export function RuleTestPanel({
             setMatches((status.matches ?? []) as MatchRow[]);
             if (!status.active) {
               stopPoll();
+              runningRef.current = false;
               setRunning(false);
               const list = (status.matches ?? []) as MatchRow[];
               const verified = list.length > 0;
@@ -132,6 +142,7 @@ export function RuleTestPanel({
       }, 1500);
     } catch (e) {
       setError(e instanceof Error ? e.message : "הפעלת הבדיקה נכשלה.");
+      runningRef.current = false;
       setRunning(false);
     }
   }

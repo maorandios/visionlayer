@@ -230,8 +230,16 @@ class MetricsEngine:
         ctx = ctx or MetricsContext()
         prefix = f"{ctx.scope}|{ctx.analysis_run_id or '-'}"
 
+        # Occupancy must include appeared_inside (object is inside) without treating it
+        # as an observed outside→inside entry (zone_entries stays enter-only).
+        # track_lost clears occupancy without counting a physical zone_exit / dwell.
         events = sorted(
-            (e for e in spatial_events if e.kind in {"zone_enter", "zone_exit", "line_cross"}),
+            (
+                e
+                for e in spatial_events
+                if e.kind
+                in {"zone_enter", "appeared_inside", "zone_exit", "track_lost", "line_cross"}
+            ),
             key=lambda e: _aware(e.timestamp),
         )
         obs = sorted(observations, key=lambda o: _aware(o.timestamp))
@@ -305,11 +313,16 @@ class MetricsEngine:
             if key not in new_keys:
                 continue
             at = _aware(ev.timestamp)
-            if ev.kind == "zone_enter" and ev.zone_id:
-                for r in ref(
-                    METRIC_ZONE_ENTRIES, at, camera_id=ev.camera_id, zone_id=ev.zone_id, object_class=ev.object_class
-                ):
-                    r.delta.add(value=1, count=1)
+            if ev.kind in {"zone_enter", "appeared_inside"} and ev.zone_id:
+                if ev.kind == "zone_enter":
+                    for r in ref(
+                        METRIC_ZONE_ENTRIES,
+                        at,
+                        camera_id=ev.camera_id,
+                        zone_id=ev.zone_id,
+                        object_class=ev.object_class,
+                    ):
+                        r.delta.add(value=1, count=1)
                 st = await occupancy(ev.camera_id, ev.zone_id)
                 st.active[str(ev.track_id)] = ev.object_class
                 st.current = len(st.active)
@@ -329,6 +342,12 @@ class MetricsEngine:
                     METRIC_DWELL, at, camera_id=ev.camera_id, zone_id=ev.zone_id, object_class=ev.object_class
                 ):
                     r.delta.add(value=duration, count=1, sample=duration, at=at)
+                st = await occupancy(ev.camera_id, ev.zone_id)
+                st.active.pop(str(ev.track_id), None)
+                st.current = len(st.active)
+                st.updated_at = at.isoformat()
+            elif ev.kind == "track_lost" and ev.zone_id:
+                # Observation gap / stale track — drop occupancy only; not a physical exit.
                 st = await occupancy(ev.camera_id, ev.zone_id)
                 st.active.pop(str(ev.track_id), None)
                 st.current = len(st.active)

@@ -151,7 +151,10 @@ def datetime_to_ts(hour: int, minute: int) -> float:
 
 
 @pytest.mark.asyncio
-async def test_cooldown_suppresses_second_event(client: AsyncClient, auth_headers: dict) -> None:
+async def test_cooldown_suppresses_same_track_not_other_tracks(
+    client: AsyncClient, auth_headers: dict
+) -> None:
+    """Presence cooldown is per-track: a new object still alerts; the same track is muted."""
     await _setup_core(
         client,
         auth_headers,
@@ -172,7 +175,22 @@ async def test_cooldown_suppresses_second_event(client: AsyncClient, auth_header
     )
     assert len(first.json()["event_ids"]) == 1
 
-    second = await client.post(
+    # Same track within cooldown — suppressed
+    same = await client.post(
+        "/api/v1/simulate/scenario",
+        headers=auth_headers,
+        json={
+            "scenario": "person_enter_zone",
+            "camera_id": "cam_01",
+            "zone_id": "warehouse",
+            "track_id": 1,
+            "base_timestamp": base + 10,
+        },
+    )
+    assert same.json()["event_ids"] == []
+
+    # Different track within the same window — still alerts
+    other = await client.post(
         "/api/v1/simulate/scenario",
         headers=auth_headers,
         json={
@@ -183,7 +201,7 @@ async def test_cooldown_suppresses_second_event(client: AsyncClient, auth_header
             "base_timestamp": base + 10,
         },
     )
-    assert second.json()["event_ids"] == []
+    assert len(other.json()["event_ids"]) == 1
 
 
 @pytest.mark.asyncio

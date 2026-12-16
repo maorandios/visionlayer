@@ -177,8 +177,16 @@ class DetectionPipeline:
         self._rule_track_cooldown: dict[tuple[str, int], datetime] = {}
 
     def clear_run_dedupe(self, analysis_run_id: str | None = None) -> None:
+        """Clear once-per-track fire keys for a run (or all).
+
+        A full clear (``analysis_run_id is None``) also resets ``_spatial_seen`` so a
+        restarted analysis can re-emit the same occurrence ids after the tracker was
+        reset — without this, identical video timestamps are silently dropped.
+        """
         if analysis_run_id is None:
             self._run_fired.clear()
+            self._spatial_seen.clear()
+            self._rule_track_cooldown.clear()
         else:
             self._run_fired.pop(analysis_run_id, None)
 

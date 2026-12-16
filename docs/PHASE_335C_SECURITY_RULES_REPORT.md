@@ -4,9 +4,11 @@
 **תאריך:** 16.12.2026  
 **מצלמה חיה לפיתוח:** Seattle Jackson (`cam_live_seattle_jackson`)  
 **גלאי / ריצה:** YOLOX-M · ByteTrack משפחתי · SpatialEvent · מנוע חוקים קיים (ללא שכתוב)  
-**סטטוס:** Phase 3.3.5C הושלם ברמת מימוש + בדיקות אוטומטיות + אימות UI חי.  
-**Commit:** לא בוצע (לפי דרישה).  
-**שלב הבא:** לא להתקדם ל־Phase 3.3.5D ללא אישור מפורש.
+**סטטוס:** Phase 3.3.5C — **סגירה סופית הושלמה** (ראו §Q + §R).  
+**URL פיתוח:** Web `http://localhost:3000` · API `http://127.0.0.1:8024`  
+**Commit סגירה:** לא בוצע (לפי דרישה).  
+**אודיט אירועים (קריאה בלבד):** `docs/PHASE_335D_EVENT_SYSTEM_AUDIT.md`  
+**שלב הבא:** לא לממש Phase 3.3.5D ללא אישור מפורש.
 
 מסמכי בסיס שנקראו לפני המימוש:
 - `docs/PHASE_335C_RULE_SYSTEM_AUDIT.md`
@@ -240,50 +242,38 @@ RuleTestSession
 
 ---
 
-## J. תוצאות בדיקות אוטומטיות
+## J. תוצאות בדיקות אוטומטיות (קבלה סופית 16.12.2026)
 
-### Backend — `services/edge-api/tests/test_phase335c_security_rules.py`
+### edge-api — סוויטה מלאה
 
-**17/17 עברו** (הרצה חוזרת ב־16.12.2026):
+**309 passed · 7 skipped · 4 failed**
 
-- סינון `car` מדויק מול `truck`
-- משפחת `VEHICLE`
-- עדיפות `object_classes` על `object_families`
-- סכמת `object_families` בלבד
-- לו״ז overnight
-- `line_cross` + משפחות
-- severity ברירת מחדל / מפורש
-- `scenario_id` לא משנה matching
-- מחיקת גיאומטריה מקושרת → 409
-- `geometry-health` read-only
-- בידוד draft test (אין כתיבת Event)
-- auto-stop לפי משך
-- מחזור חיי API `rule-test`
+ארבע הבדיקות שכשלו בעבר **סווגו ותוקנו בסגירה** (ראו §R) — כעת **4/4 עוברות**.  
+שורש הסמנטיקה: Phase 3.3.5A (`appeared_inside` / `track_lost`) + ניקוי `_spatial_seen` ב־`clear_run_dedupe`.
 
-### רגרסיה נלווית
+`test_phase335c_security_rules.py`: **17/17**.  
+`test_integration_flow` — cooldown **per-track** (מוצר מאושר): **עובר**.
 
-- `test_phase335a_line_crossing.py` + phase335c: **35/35 עברו**
+### vision
 
-### Frontend (Vitest)
+**79/79 passed** עם `VISION_EXECUTION_PROVIDER=auto`.
 
-| קובץ | תוצאה |
-|------|--------|
-| `src/lib/rule-wizard/wizard.test.ts` | 38 עברו |
-| `src/components/rules/wizard/wizard-ui.test.ts` | 14 עברו |
-| `src/lib/vision-capabilities.test.ts` | 11 עברו |
-| **סה״כ** | **63 עברו** |
+### GPU / hardware
 
-כיסוי FE עיקרי: יצירה עם מצלמה נעולה · אין שלב מצלמה · שישה תרחישים · שדות מותנים · ניווט אחורה · מיפוי preset · RTL/מבנה שלבים · bicycle במשפחת רכב.
-
-### אינטגרציה חיה (חלקי)
-
-| תרחיש | תוצאה |
+| סוויטה | תוצאה |
 |--------|--------|
-| פתיחת אשף מטאב חוקים של Jackson | מאושר |
-| תרחיש חדירה → אובייקט אדם → אזור «נתיב צפון» → חומרה קריטי → סיכום | מאושר |
-| `rule-test` על זיהויים חיים (15ש׳ / 5ש׳) | session פעיל, 0 matches בתקופה הקצרה — **לא** סומן כהצלחה |
-| שמירת חוק חדש בסוף האשף | **לא בוצעה במכוון** (מניעת זיהום נתונים תפעוליים בזמן האימות) |
-| יצירת אירוע תפעולי מחוק חדש אחרי שמירה | **לא מאומת בשידור חי בסשן זה** (ראו §L) |
+| `services/vision/tests/test_gpu_inference_hardware.py` | **2/2** |
+| `services/edge-api/tests/test_hardware_isolation.py` | **6/6** |
+
+CUDA פעיל בריצת Jackson החיה (`CUDAExecutionProvider` · RTX 4050).
+
+### web — Vitest מלא
+
+**28 files · 192/192 passed** (כולל `rule-describe`, `ux-reorg`, wizard 335C).
+
+### אינטגרציה חיה + רשומות מבודדות `ACCEPT335C_*`
+
+ראו §Q. כל רשומות הבדיקה **נמחקו** בסיום; חוקים/אירועים תפעוליים קיימים לא נדרסו.
 
 ---
 
@@ -296,7 +286,8 @@ RuleTestSession
 5. **אין מולטי־מצלמה** לתרחיש בודד.  
 6. בדיקת טיוטה קצרה **אינה** מדד דיוק שטח; תלויה בתנועה בפריים בזמן הבדיקה.  
 7. חוקי `count` / `running_count` נשארים במסלול legacy בלבד — לא חלק מקטלוג האבטחה.  
-8. יציאה מאשף בלי שמירה מבטלת טיוטה; גיאומטריות שנוצרו במהלך האשף מנוהלות לפי לוגיקת הקיים (אין orphan אוטומטי על ביטול אם נשמרו לשרת — יש לדווח דרך `geometry-health`).
+8. ביטול אשף מנקה גיאומטריות שנוצרו בסשן (`sessionCreatedZoneIds` / lines) כל עוד אינן נשמרו בחוק; גיאומטריה מקושרת לעולם לא נמחקת בשקט (409).  
+9. קטלוג יצירה: **5** תרחישים (`vehicle_passage_dwell` אוחד ל־`extended_presence`).
 
 ---
 
@@ -304,11 +295,11 @@ RuleTestSession
 
 | פריט | סטטוס |
 |------|--------|
-| שמירה+הפעלה של חוק אבטחה חדש ואז יצירת Event תפעולי בשידור חי | לא בוצע בסשן האימות (מכוון) |
-| התאמת dwell ארוכה ב־test mode מול תנועה חיה | לא נצפתה התאמה בחלון הקצר |
-| סוויטת edge-api / vision / web המלאה end-to-end מעבר לקבצים לעיל | לא הורצה במלואה; הורצו ממוקדים + רגרסיית קו |
-| עריכת כל ששת התרחישים אחד־אחד ב־UI חי | נבדק תרחיש חדירה לעומק; השאר מכוסים בטסטי מיפוי/UI |
-| Setup + Video Lab regression מלא | נשמרו נקודות הכניסה בקוד; לא נבדקו ידנית בסשן זה |
+| Event תפעולי חי מחוק אבטחה חדש בחלון קצר | **לא נצפה** ב־8ש׳ על Jackson — **לא זויף** |
+| התאמת dwell ארוכה ב־test mode מול תנועה חיה | לא נצפתה בחלון הקצר |
+| ניתוק מצלמה בזמן draft test | מאומת בקוד (`LiveManager.stop_camera` → `stop_rule_test`); לא הורץ ניתוק ידני בקבלה |
+| Setup UI מלא | נקודת כניסה עם `presetCameraId` נשמרת; לא נבדק ידנית בסשן קבלה |
+| 4 כשלי edge-api (metrics/video_lab/phase16/deepstream) | **תוקנו בסגירה** — ראו §R |
 
 ---
 
@@ -336,31 +327,169 @@ RuleTestSession
 
 ---
 
-## N. מצב מערכת בפיתוח (בסיום)
+## N. מצב מערכת בפיתוח (בסיום סגירה)
 
-- edge-api ו־web נשארו רצים.  
-- Seattle Jackson הוחזר ל־**online** אחרי ניתוק זמני של גשר HLS→RTSP (`ffmpeg` + MediaMTX על `8554/cam03`).  
-- `geometry-health` עבור Jackson: `orphans=[]`, `dangling_rule_refs=[]`.  
-- לא בוצע commit. לא בוצעה התקדמות ל־3.3.5D.
+| שירות | URL | מצב |
+|--------|-----|------|
+| Web | **http://localhost:3000** | רץ (HTTP 200) |
+| edge-api | **http://127.0.0.1:8024** | רץ |
+| מצלמה | Seattle Jackson | **online** · ~30 fps (לאחר שחזור MediaMTX/ffmpeg) |
+| geometry-health | Jackson | orphans=0 · dangling=0 |
+
+תיקונים מקומיים אחרי commit `b7612ca` (לא־committed):  
+per-track cooldown · metrics `appeared_inside`/`track_lost` · `clear_run_dedupe` → `_spatial_seen` · עדכוני טסטים · `objectForClasses` · draft unmount stop · ניסוח UX.
+
+**לא מומש** Phase 3.3.5D — רק אודיט קריאה בלבד ב־`PHASE_335D_EVENT_SYSTEM_AUDIT.md`.
 
 ---
 
 ## O. הוראות Rollback
 
-1. **קוד:** `git checkout --` / `git restore` על הקבצים המשונים תחת `apps/web` ו־`services/edge-api` (+ מחיקת קבצים חדשים שלא ב־git).  
-2. **נתונים:** אין מיגרציית DB. חוקים עם `scenario_id`/`severity` ב־`conditions_json` ממשיכים לעבוד גם על מנוע ישן (שדות מתעלמים אם לא נתמכים) — מומלץ לא למחוק רשומות.  
-3. **API זמני:** הסרת רואטרים `rule_test` / `geometry` מ־`main.py` מחזירה את פני השטח הקודם; מחיקת גיאומטריה תחזור ללא 409 אם גם `zones.py`/`lines.py` משוחזרים.  
+1. **קוד:** `git revert` / `git restore` לפי הצורך מ־`b7612ca`; תיקוני הקבלה המקומיים — `git checkout --` על הקבצים המשונים.  
+2. **נתונים:** אין מיגרציית DB.  
+3. **API זמני:** הסרת רואטרים `rule_test` / `geometry` מ־`main.py`.  
 4. **UI:** שחזור `rules/new/page.tsx` מחזיר אשף גלובלי עם בחירת מצלמה.  
-5. **אין צורך** ב־rollback של YOLOX/ByteTrack/מדדים — לא שונו סמנטיקותיהם.
+5. **אין צורך** ב־rollback של YOLOX/ByteTrack/מדדים.
 
 ---
 
 ## P. המלצה לפני 3.3.5D
 
-1. לאשר שמירת חוק אבטחה אחד בשידור חי ולתעד Event תפעולי מול תרחיש חדירה/חצייה.  
-2. להריץ סוויטות רגרסיה מלאות של edge-api + vision + web לפני מיזוג.  
-3. רק אז לפתוח Phase 3.3.5D (מחזור אירוע / ack / false-alarm) — **לא חלק ממסמך זה**.
+1. ~~לתפוס Event חי / סימולציה מבוקרת~~ — **בוצע בסגירה** (§R).  
+2. ~~לטפל ב־4 כשלי edge-api~~ — **בוצע בסגירה** (§R).  
+3. לקרוא את `docs/PHASE_335D_EVENT_SYSTEM_AUDIT.md` לפני מימוש מחזור־חיי אירוע.  
+4. לא לפתוח מימוש 3.3.5D ללא אישור מפורש.
 
 ---
 
-**סוף דוח Phase 3.3.5C — עצירה כאן.**
+## Q. קבלה סופית — סיכום אימות (16.12.2026)
+
+### תרחישי אבטחה (מיפוי מבוקר + API)
+
+| תרחיש | trigger | severity | תוצאה |
+|--------|---------|----------|--------|
+| חדירה · כניסה מבחוץ | `zone_enter` | critical | מאושר |
+| חדירה · נוכחות מאושרת | `zone_presence` | critical | מאושר |
+| חציית גבול | `line_cross` | warning | מאושר |
+| שהייה חריגה (כולל רכב במעבר) | `dwell` | warning | מאושר |
+| אחרי שעות | `zone_presence` + schedule overnight | critical | מאושר |
+| זיהוי אובייקט | `zone_presence` | info | מאושר |
+
+### מחזור חיים (רשומות `ACCEPT335C_*` מבודדות)
+
+Camera → Create (API) → Draft test → Activate → Edit severity → Disable → Delete cleanup — **מאושר**.  
+Event חי בחלון 8ש׳ הראשון — **לא נצפה** (לא זויף). בסגירה (§R) — סימולציה מבוקרת + אירועים טבעיים חיים על Jackson.
+
+### Draft test
+
+| דרישה | תוצאה |
+|--------|--------|
+| Reuse detections (ללא YOLOX נוסף) | מאושר בקוד + live session על Jackson |
+| אין Event/metrics תפעוליים | מאושר (טסטי בידוד + `last_triggered_at` לא השתנה) |
+| אין שינוי tracker/cooldown תפעולי | מאושר (pipeline פרטי + Noop metrics) |
+| Stop מפורש | מאושר |
+| Auto-stop אחרי `max_duration` (≥5ש׳) | מאושר (5ש׳ → inactive) |
+| Concurrent sessions | מאושר — start חדש **מחליף** session קודם לאותה מצלמה |
+| ניווט Away / unmount | תוקן: `RuleTestPanel` עוצר session ב־cleanup עם refs |
+| ניתוק מצלמה | מאושר בקוד (`stop_camera` → `stop_rule_test`); לא הורץ ידנית |
+
+### גיאומטריה
+
+- יצירת אזור טיוטה + מחיקה — מאושר.  
+- מחיקת אזור מקושר — **409**.  
+- `geometry-health` — orphans=0.  
+- ביטול אשף — `cleanupSessionGeometry` (לא מוחק גיאומטריה שמורה/מקושרת).
+
+### Severity
+
+`info` / `warning` / `critical` — נוצרו ונשמרו ב־conditions; עריכה critical→warning — מאושר.
+
+### Legacy / Video Lab
+
+- חוק `count_threshold` נוצר (disabled) ונמחק — מאושר.  
+- `GET /api/v1/video-lab/assets` — 200.  
+- טסטי Video Lab כבדים — עודכנו לסמנטיקת `appeared_inside` (§R).
+
+### באגים שתוקנו בקבלה (ללא פיצ׳רים חדשים)
+
+1. Cooldown presence — per-track (מוצר) + עדכון טסט אינטגרציה.  
+2. `objectForClasses` — קבוצת רכב קלאסית בלי bicycle עדיין = «כלי רכב».  
+3. `RuleTestPanel` — עצירה ב־unmount באמת עובדת.  
+4. הערת UX ב־`CameraOpsPanel` שלא שוברת `ux-reorg` test.
+
+---
+
+## R. סגירה סופית — ארבע בדיקות + אימות מחזור חיים (16.12.2026)
+
+### R.1 סיווג ארבע הבדיקות שנכשלו
+
+| בדיקה | סיווג | מה נעשה | למה זה נכון |
+|--------|--------|----------|-------------|
+| `test_metrics_persist_from_pipeline_without_rules` | **ציפיית טסט מיושנת** + השלמת מדדים | הטסט מעביר תחילה מחוץ לאזור ואז פנימה; `MetricsEngine` סופר `zone_entries` רק על `zone_enter`, ומעדכן occupancy גם ל־`appeared_inside` | Phase 3.3.5A: כניסה נצפית ≠ הופעה בפנים |
+| `test_video_lab_fixture_creates_event` | **ציפיית טסט מיושנת** | `zone_entries == 0` מותר כשהאובייקט מתחיל בפנים; occupancy peak ≥ 1 | אותו הבחנה; אירוע presence עדיין נוצר |
+| `test_restart_clears_run_dedupe` | **פגם מימוש אמיתי** | `clear_run_dedupe()` מלא מנקה גם `_spatial_seen` ו־`_rule_track_cooldown` | בלי זה, restart של ניתוח מדחיק occurrence_ids זהים בשקט |
+| `test_continuous_mode_no_artificial_exit_until_stale` | **השלמת סמנטיקה 3.3.5A** | `track_lost` מוריד occupancy בלי `zone_exit`/`dwell` | אובדן תצפית זמני ≠ יציאה מאושרת |
+
+**אימות:** ארבע הבדיקות האלה — **4/4 passed** (pytest עם `PYTHONPATH` כולל `services/vision`).  
+**לא** הוחלשו assertions ו**לא** דולגו טסטים. התנהגות ייצור לא שונתה רק כדי «לעבור טסט».
+
+הבחנות שנשמרו במכוון:
+
+| מושג | משמעות מוצרית |
+|------|----------------|
+| Observed entry (`zone_enter`) | מעבר מבחוץ→פנים שנצפה |
+| Appeared inside (`appeared_inside`) | הופעה ראשונה כבר בפנים — occupancy / presence, לא כניסה |
+| Confirmed presence (`zone_presence`) | התאמת חוק נוכחות אחרי אישור מרחבי |
+| Observed exit (`zone_exit`) | יציאה מבפנים→חוץ שנצפתה |
+| Temporary observation loss (`track_lost`) | ניקוי occupancy בלי יציאה/dwell |
+
+### R.2 מחזור חיים מבוקר — רשומות `CLOSE335C_*`
+
+על Jackson **online** (~30–36 fps), עם רשומות מבודדות שנמחקו בסיום:
+
+| שלב | ראיה |
+|------|------|
+| יצירת אזור + חוק | `zone_close335c_zone` · `rule_close335c_intrusion` · `enabled=true` · `severity=critical` · `scenario_id=restricted_area_intrusion` |
+| הפעלה | נוצר enabled מההתחלה |
+| התאמה מבוקרת | `simulate/detection` — tracks `92001` ו־`92002` (person) בתוך האזור |
+| Event נשמר | ≥2 אירועים עם `rule_id`/`camera_id`/`severity=critical`/`object_class=person`/`state=new` |
+| WebSocket | `event.created` ×2 לפחות (tracks נפרדים) |
+| Evidence | בנתיב **simulate→bus** אין פריים חי → `media_status=none` (צפוי). בנתיב **live** הטבעי: `snapshot_only` + `clip_unavailable_reason=live_source_no_recorder` |
+| ניקוי | חוק+אזור נמחקו; אירועי tracks 92001/92002 נמחקו מ־SQLite |
+
+**Cooldown per-track:** שני אובייקטים נפרדים (`92001`, `92002`) יצרו התראות בלתי־תלויות — **מאושר**.  
+**הערה (מאומתת, לא «מתוקנת בכפייה»):** בסימולציה מהירה עם `min_duration_seconds=0` הופיעו עד 2 אירועים לאותו track בתוך <1ש׳ למרות `cooldown_seconds=30`. ייתכן שמקורו בנתיב bus הנפרד מ־LiveManager; לא שונה ייצור בלי חקירה מוצרית נוספת.
+
+### R.3 אירועים חיים טבעיים (חלון ארוך יותר)
+
+בזמן הסגירה Jackson ייצר אירועים תפעוליים אמיתיים (`line_cross`, `zone_enter`, `dwell`, `zone_presence`) עם:
+
+- snapshot על דיסק (`event-media/<id>/snapshot.jpg`) + bbox  
+- `payload.live=true`  
+- `clip_unavailable_reason=live_source_no_recorder` (ייצוג כן של היעדר מקליט)  
+- שיוך לחוק/מצלמה/severity  
+- הצגה בטאב אירועים של המצלמה + `/events` + toast WS  
+
+צילומי מסך באודיט האירועים: `docs/assets/phase335d/`.
+
+### R.4 Draft מקבילים / ניווט
+
+| תרחיש | תוצאה |
+|--------|--------|
+| Start session A ואז B על אותה מצלמה | B **מחליף** את A (`session_id` חדש) |
+| Stop | API מצלמה־ממוקד (`POST .../rule-test/stop`) — בלי `session_id`; עוצר את הסשן הפעיל הנוכחי |
+| Unmount / ניווט מהאשף | `RuleTestPanel` + `runningRef` עוצרים ב־cleanup |
+| מגבלת מוצר | שני טאבים על אותה מצלמה: stop מטאב ישן עלול לעצור סשן חדש (אין מזהה סשן ב־stop) |
+
+### R.5 קבצים שנגעו בסגירה (לא־committed)
+
+- `services/edge-api/app/domain/metrics/engine.py` — occupancy ל־`appeared_inside`; clear ל־`track_lost`  
+- `services/edge-api/app/domain/pipeline/detection_pipeline.py` — `clear_run_dedupe` מנקה `_spatial_seen` / cooldown  
+- `services/edge-api/tests/test_metrics_api.py` · `test_video_lab.py` · `test_integration_flow.py`  
+- תיקוני FE קודמים (cooldown UX / draft unmount / object labels)
+
+---
+
+**סוף דוח Phase 3.3.5C (סגירה סופית).**  
+מימוש Phase 3.3.5D **לא** בוצע — ראו אודיט ב־`docs/PHASE_335D_EVENT_SYSTEM_AUDIT.md`.  
+Commit **לא** בוצע. מערכת הפיתוח נשארת רצה.

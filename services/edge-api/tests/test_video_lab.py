@@ -169,8 +169,12 @@ async def test_video_lab_fixture_creates_event(
     assert lab_metrics.status_code == 200, lab_metrics.text
     lab = lab_metrics.json()
     assert lab["totals"]["unique_objects"] >= 1
-    assert lab["totals"]["zone_entries"] >= 1
+    # Fixture person starts already inside → appeared_inside / presence (not zone_enter).
+    assert lab["totals"]["zone_entries"] == 0
     assert lab["totals"]["events_total"] == len(job["event_ids"])
+    assert lab["totals"]["events_total"] >= 1
+    # Occupancy includes appeared_inside without counting an observed entry.
+    assert any(int(o.get("peak") or 0) >= 1 for o in (lab.get("occupancy") or []))
     # … and production totals stay untouched by analysis runs.
     prod_metrics = await client.get(
         "/api/v1/metrics/summary", headers=auth_headers, params={"camera_id": camera_id}

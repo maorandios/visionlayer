@@ -206,9 +206,20 @@ export const OBJECT_BY_ID: Record<Exclude<WizardObjectId, "both">, ObjectDef> = 
 
 /** Find the wizard object whose class set equals the given classes (order-insensitive). */
 export function objectForClasses(classes: string[]): WizardObjectId | null {
-  const key = [...new Set(classes)].sort().join("|");
+  const normalized = [...new Set(classes.map((c) => c.trim().toLowerCase()).filter(Boolean))];
+  const key = [...normalized].sort().join("|");
   for (const obj of OBJECTS) {
     if ([...obj.classes].sort().join("|") === key) return obj.id;
+  }
+  // Legacy vehicle groups often omit subclasses added later (e.g. bicycle).
+  // Treat "classic" multi-class vehicle sets as the vehicle family.
+  const classicVehicle = ["car", "truck", "bus", "motorcycle"];
+  if (
+    normalized.length >= classicVehicle.length &&
+    normalized.every((c) => VEHICLE_CLASS_SET.has(c)) &&
+    classicVehicle.every((c) => normalized.includes(c))
+  ) {
+    return "vehicle";
   }
   return null;
 }

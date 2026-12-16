@@ -134,7 +134,7 @@ export function CameraOpsPanel({
     setMenuOpen(false);
   }, [camera.id, tab]);
 
-  // Deep-link from /rules/new?cameraId=… → open create wizard on Rules tab.
+  // Deep-link from global new-rule redirect (createRule=1) → open create wizard on Rules tab.
   useEffect(() => {
     if (tab !== "rules") return;
     if (searchParams.get("createRule") !== "1") return;

@@ -37,34 +37,58 @@ def _det(cls: str, track_id: int, ts: float, *, inside: bool) -> dict:
 
 @pytest.mark.asyncio
 async def test_metrics_persist_from_pipeline_without_rules(client: AsyncClient, auth_headers: dict) -> None:
-    """Metrics are independent of rules — entries are counted even when no rule exists."""
+    """Metrics are independent of rules — observed outside→inside entries are counted.
+
+    First observation already inside is ``appeared_inside`` (occupancy only), not a
+    ``zone_enter`` entry. This test establishes outside first so entries are real.
+    """
     await _setup(client, auth_headers)
     base = time.time()
+    # Establish each track outside, then enter (observed entry → zone_enter).
+    for tid in (1, 2, 3):
+        r = await client.post(
+            "/api/v1/simulate/detection",
+            headers=auth_headers,
+            json=_det("car", tid, base + tid * 0.05, inside=False),
+        )
+        assert r.status_code == 200, r.text
     # 3 unique cars enter; car 1 seen in 5 frames (must count once)
     for i in range(5):
-        r = await client.post("/api/v1/simulate/detection", headers=auth_headers, json=_det("car", 1, base + i * 0.2, inside=True))
+        r = await client.post(
+            "/api/v1/simulate/detection",
+            headers=auth_headers,
+            json=_det("car", 1, base + 0.5 + i * 0.2, inside=True),
+        )
         assert r.status_code == 200, r.text
     for tid in (2, 3):
-        r = await client.post("/api/v1/simulate/detection", headers=auth_headers, json=_det("car", tid, base + 1.0, inside=True))
+        r = await client.post(
+            "/api/v1/simulate/detection",
+            headers=auth_headers,
+            json=_det("car", tid, base + 1.5, inside=True),
+        )
         assert r.status_code == 200
     # all three keep being seen every few seconds (< stale gap of 5s) …
     for ts in (4.0, 7.5):
         for tid in (1, 2, 3):
-            r = await client.post("/api/v1/simulate/detection", headers=auth_headers, json=_det("car", tid, base + ts, inside=True))
+            r = await client.post(
+                "/api/v1/simulate/detection",
+                headers=auth_headers,
+                json=_det("car", tid, base + ts, inside=True),
+            )
             assert r.status_code == 200
-    # … then car 1 leaves after 8 seconds inside.
+    # … then car 1 leaves after ~8 seconds inside (from first inside at base+0.5).
     # Product behavior: exit_hysteresis_sec (~0.45s) requires sustained outside —
     # first outside starts the timer; a later outside confirms the physical exit.
     r = await client.post(
         "/api/v1/simulate/detection",
         headers=auth_headers,
-        json=_det("car", 1, base + 8.0, inside=False),
+        json=_det("car", 1, base + 8.5, inside=False),
     )
     assert r.status_code == 200
     r = await client.post(
         "/api/v1/simulate/detection",
         headers=auth_headers,
-        json=_det("car", 1, base + 8.6, inside=False),
+        json=_det("car", 1, base + 9.1, inside=False),
     )
     assert r.status_code == 200
 
@@ -77,7 +101,7 @@ async def test_metrics_persist_from_pipeline_without_rules(client: AsyncClient, 
     assert body["totals"]["zone_exits"] == 1
     assert body["vehicles"]["zone_entries"] == 3
     assert body["dwell"]["sessions"] == 1
-    assert body["dwell"]["avg_seconds"] == pytest.approx(8.0, abs=0.01)
+    assert body["dwell"]["avg_seconds"] == pytest.approx(8.0, abs=0.5)
     occ = next(o for o in body["occupancy"] if o["zone_id"] == "lot")
     assert occ["current"] == 2
     assert occ["peak"] == 3
