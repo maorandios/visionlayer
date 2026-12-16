@@ -33,6 +33,8 @@ function OperationsInner() {
   const [rules, setRules] = useState<Rule[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
+  const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!token) return;
@@ -59,6 +61,8 @@ function OperationsInner() {
   }, [load]);
 
   const selected = useMemo(() => cameras.find((c) => c.id === cameraId) ?? null, [cameras, cameraId]);
+  const focusZones = selected ? zonesForCamera(selected.id) : [];
+  const focusLines = selected ? linesForCamera(selected.id) : [];
 
   // Invalid camera id → back to grid
   useEffect(() => {
@@ -66,6 +70,11 @@ function OperationsInner() {
       router.replace("/");
     }
   }, [loading, cameraId, cameras.length, selected, router]);
+
+  useEffect(() => {
+    setSelectedZoneId(null);
+    setSelectedLineId(null);
+  }, [cameraId, tab]);
 
   const setFocus = (id: string | null, nextTab: OpsTab = "activity") => {
     router.replace(opsHref(id, nextTab), { scroll: false });
@@ -131,7 +140,15 @@ function OperationsInner() {
           className="grid h-full min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden lg:grid-cols-[minmax(0,1.65fr)_minmax(18rem,1fr)] lg:items-stretch"
         >
           <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-canvas shadow-soft">
-            <CameraStage camera={selected} onLiveChanged={() => void load()} />
+            <CameraStage
+              camera={selected}
+              zones={focusZones}
+              lines={focusLines}
+              showOverlays={tab === "rules"}
+              selectedZoneId={selectedZoneId}
+              selectedLineId={selectedLineId}
+              onLiveChanged={() => void load()}
+            />
           </div>
           <div
             dir="rtl"
@@ -139,14 +156,18 @@ function OperationsInner() {
           >
             <CameraOpsPanel
               camera={selected}
-              zones={zonesForCamera(selected.id)}
-              lines={linesForCamera(selected.id)}
+              zones={focusZones}
+              lines={focusLines}
               rules={rules}
               tab={tab}
               onTabChange={setTab}
               onToggleRule={toggleRule}
               onCameraUpdated={() => void load()}
               onDataChanged={() => void load()}
+              selectedZoneId={selectedZoneId}
+              selectedLineId={selectedLineId}
+              onSelectZone={setSelectedZoneId}
+              onSelectLine={setSelectedLineId}
             />
           </div>
         </div>

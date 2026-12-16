@@ -267,6 +267,23 @@ export function EventDetailView({
           {zoneLabel && zoneLabel !== "—" ? <Row label={t("eventZone")} value={zoneLabel} /> : null}
           {lineLabel && lineLabel !== "—" ? <Row label={t("eventLine")} value={lineLabel} /> : null}
           {dirLabel ? <Row label={t("eventDirection")} value={dirLabel} /> : null}
+          {(() => {
+            const count = payloadNumber(event.payload ?? {}, "count");
+            if (count == null) return null;
+            const threshold = payloadNumber(event.payload ?? {}, "threshold");
+            const isRunning = Boolean((event.payload ?? {}).running_count) || event.type === "count_progress";
+            return (
+              <>
+                <Row
+                  label={isRunning ? t("eventCountTotal") : t("eventCount")}
+                  value={String(count)}
+                />
+                {threshold != null && !isRunning ? (
+                  <Row label={t("eventCountThreshold")} value={String(threshold)} />
+                ) : null}
+              </>
+            );
+          })()}
           {durationSec != null ? <Row label={t("duration")} value={formatDurationHe(durationSec)} /> : null}
           {!panel ? <Row label={t("eventCamera")} value={cameraName(event.camera_id)} /> : null}
           <Row label={t("eventWhen")} value={when} />

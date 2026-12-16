@@ -94,7 +94,7 @@ function CountBlock() {
         />
         <ChoiceCard
           title="לא, רק לספור"
-          description="כל מקרה נספר ונרשם, בלי תנאי כמות."
+          description="כל חצייה/כניסה נרשמת כאירוע ספירה עם סה״כ מצטבר."
           selected={!state.countThresholdEnabled}
           onClick={() => update({ countThresholdEnabled: false })}
           testId="wizard-count-threshold-no"

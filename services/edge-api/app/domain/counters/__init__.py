@@ -86,6 +86,21 @@ class CounterStore:
     def __init__(self) -> None:
         self._buckets: dict[str, UniqueCountBucket] = {}
 
+    def tick(
+        self,
+        *,
+        key: str,
+        track_id: int,
+        at: datetime,
+        window_seconds: int | None = None,
+    ) -> int:
+        """Record a unique object and return the running unique count (no threshold)."""
+        bucket = self._buckets.get(key)
+        if bucket is None:
+            bucket = UniqueCountBucket(key=key)
+            self._buckets[key] = bucket
+        return bucket.add(track_id, at, window_seconds=window_seconds)
+
     def observe(
         self,
         *,
@@ -96,12 +111,13 @@ class CounterStore:
         operator: str,
         threshold: float,
     ) -> tuple[int, ThresholdFire | None]:
-        bucket = self._buckets.get(key)
-        if bucket is None:
-            bucket = UniqueCountBucket(key=key)
-            self._buckets[key] = bucket
-
-        count = bucket.add(track_id, at, window_seconds=window_seconds)
+        count = self.tick(
+            key=key,
+            track_id=track_id,
+            at=at,
+            window_seconds=window_seconds,
+        )
+        bucket = self._buckets[key]
         met = compare_threshold(float(count), operator, threshold)
         fire: ThresholdFire | None = None
         if met and not bucket.threshold_fired:

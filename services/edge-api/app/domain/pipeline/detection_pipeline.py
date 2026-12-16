@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -15,6 +16,7 @@ from app.domain.counters import CounterStore
 from app.domain.metrics import MetricsContext, MetricsEngine, TrackObservation
 from app.domain.rules.engine import (
     DetectionContext,
+    RuleMatch,
     RuleSnapshot,
     aggregation_from_conditions,
     counter_key_for_rule,
@@ -24,6 +26,7 @@ from app.domain.rules.engine import (
 from app.domain.rules.tracker import ZonePresenceTracker
 from app.domain.spatial import SpatialEvent
 from app.domain.spatial.line_tracker import LineCrossingTracker
+from app.domain.spatial.lines import edge_slack_from_bbox
 from app.domain.spatial.reference_point import build_reference
 from app.domain.spatial.trajectory import TrajectoryStore
 from app.domain.vision_taxonomy import class_matches_filter, family_of
@@ -36,6 +39,33 @@ TOPIC_DETECTIONS = "detections"
 
 def _to_datetime(timestamp: float) -> datetime:
     return datetime.fromtimestamp(float(timestamp), tz=UTC)
+
+
+def _enrich_running_count(
+    match: RuleMatch,
+    *,
+    rule: RuleSnapshot,
+    ctx: DetectionContext,
+    counters: CounterStore,
+    track_id: int,
+    at: datetime,
+) -> RuleMatch:
+    """Attach cumulative unique count for wizard «רק לספור» rules."""
+    if not rule.conditions.get("running_count"):
+        return match
+    if track_id is None:
+        return match
+    key = counter_key_for_rule(rule, ctx)
+    count = counters.tick(key=key, track_id=int(track_id), at=at, window_seconds=None)
+    base = (match.message_he or "").strip()
+    message = f"{base} · סה״כ {count}" if base else f"סה״כ {count}"
+    return replace(
+        match,
+        count=count,
+        event_type="count_progress",
+        message_he=message,
+        dedupe_key=match.dedupe_key or f"{rule.id}:count:{track_id}:{count}",
+    )
 
 
 def _video_ts_for_track(
@@ -320,6 +350,7 @@ class DetectionPipeline:
                         )
 
                 if point is not None:
+                    slack = edge_slack_from_bbox(bbox, frame_size)
                     for ln in enabled_lines:
                         cross = self.line_tracker.update(
                             camera_id=camera_id,
@@ -329,6 +360,7 @@ class DetectionPipeline:
                             point=point,
                             at=at,
                             observed=bool(observed),
+                            edge_slack=slack,
                         )
                         for rej in self.line_tracker.last_rejections:
                             frame_rejections.append(
@@ -476,6 +508,16 @@ class DetectionPipeline:
                 matches = evaluate_rules(snaps, ctx)
 
                 for match in matches:
+                    rule_snap = next((r for r in snaps if r.id == match.rule_id), None)
+                    if rule_snap is not None:
+                        match = _enrich_running_count(
+                            match,
+                            rule=rule_snap,
+                            ctx=ctx,
+                            counters=self.counters,
+                            track_id=track_id_int,
+                            at=at,
+                        )
                     dedupe = match.dedupe_key or f"{match.rule_id}:{track_id_int}"
                     if once_per_track and dedupe in fired:
                         continue
@@ -520,6 +562,8 @@ class DetectionPipeline:
                         payload["threshold"] = match.threshold
                         payload["window_seconds"] = match.window_seconds
                         payload["operator"] = match.operator
+                        if rule_snap is not None and rule_snap.conditions.get("running_count"):
+                            payload["running_count"] = True
 
                     event = Event(
                         id=event_id,
@@ -661,6 +705,16 @@ class DetectionPipeline:
                     )
                     matches = evaluate_rules(snaps, ctx)
                     for match in matches:
+                        rule_snap = next((r for r in snaps if r.id == match.rule_id), None)
+                        if rule_snap is not None:
+                            match = _enrich_running_count(
+                                match,
+                                rule=rule_snap,
+                                ctx=ctx,
+                                counters=self.counters,
+                                track_id=int(tid),
+                                at=exit_at,
+                            )
                         dedupe = match.dedupe_key or f"{match.rule_id}:{tid}"
                         if once_per_track and dedupe in fired:
                             continue
@@ -690,6 +744,8 @@ class DetectionPipeline:
                             payload["threshold"] = match.threshold
                             payload["window_seconds"] = match.window_seconds
                             payload["operator"] = match.operator
+                            if rule_snap is not None and rule_snap.conditions.get("running_count"):
+                                payload["running_count"] = True
 
                         event = Event(
                             id=event_id,

@@ -106,6 +106,7 @@ export function eventTypeIcon(type: string): LucideIcon {
     case "dwell":
       return Clock;
     case "count_threshold":
+    case "count_progress":
       return Users;
     case "zone_presence":
     case "presence":

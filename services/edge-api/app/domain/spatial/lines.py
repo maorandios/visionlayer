@@ -18,7 +18,11 @@ from app.domain.zones.geometry import Point, bbox_bottom_center, normalize_point
 # disproportionately strict.
 LINE_HYSTERESIS = 0.006
 # Explicit endpoint tolerance on parametric t∈[0,1] (small + tested).
+# Keep tight: lane-specific short lines must not count adjacent lanes.
 ENDPOINT_EPSILON = 0.03
+# Object-size endpoint expansion is disabled in the live pipeline (always 0).
+# A vehicle-width slack made short right-lane lines fire for left-lane traffic.
+MAX_EDGE_SLACK = 0.0
 # Minimum normalized movement between clear observations to accept a cross.
 # Kept low for ~10 FPS gradual approaches; jitter is gated by hysteresis instead.
 MIN_MOVEMENT = 0.0015
@@ -108,19 +112,63 @@ def segment_intersection(
     Returns the intersection point if both parametric parameters lie in
     [0-eps, 1+eps]. Infinite-line crossings beyond the endpoints return None.
     """
+    params = _segment_intersection_params(p0, p1, a, b)
+    if params is None:
+        return None
+    t, u, hit = params
+    lo, hi = -endpoint_eps, 1.0 + endpoint_eps
+    if not (lo <= t <= hi and lo <= u <= hi):
+        return None
+    return hit
+
+
+def _segment_intersection_params(
+    p0: Point,
+    p1: Point,
+    a: Point,
+    b: Point,
+) -> tuple[float, float, Point] | None:
+    """Raw parametric intersection (t on p0→p1, u on a→b) or None if parallel."""
     x1, y1 = p0
     x2, y2 = p1
     x3, y3 = a
     x4, y4 = b
     den = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4)
     if abs(den) < 1e-12:
-        return None  # parallel / coincident — not a transversal cross
+        return None
     t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / den
     u = ((x1 - x3) * (y1 - y2) - (y1 - y3) * (x1 - x2)) / den
-    lo, hi = -endpoint_eps, 1.0 + endpoint_eps
-    if not (lo <= t <= hi and lo <= u <= hi):
-        return None
-    return (x1 + t * (x2 - x1), y1 + t * (y2 - y1))
+    return t, u, (x1 + t * (x2 - x1), y1 + t * (y2 - y1))
+
+
+def point_to_segment_distance(point: Point, a: Point, b: Point) -> float:
+    """Euclidean distance from point to the closest location on finite segment AB."""
+    ax, ay = a
+    bx, by = b
+    px, py = point
+    abx, aby = bx - ax, by - ay
+    ab2 = abx * abx + aby * aby
+    if ab2 < 1e-18:
+        return ((px - ax) ** 2 + (py - ay) ** 2) ** 0.5
+    t = max(0.0, min(1.0, ((px - ax) * abx + (py - ay) * aby) / ab2))
+    qx, qy = ax + t * abx, ay + t * aby
+    return ((px - qx) ** 2 + (py - qy) ** 2) ** 0.5
+
+
+def edge_slack_from_bbox(
+    bbox: Sequence[float],
+    frame_size: Sequence[int | float],
+    *,
+    max_slack: float = MAX_EDGE_SLACK,
+) -> float:
+    """Return endpoint expansion for finite-segment crossing.
+
+    Always 0 in production: expanding by vehicle width caused left-lane cars to
+    trigger right-lane-only counting lines (infinite-line side flip + near miss).
+    ``bbox`` / ``frame_size`` retained for call-site compatibility.
+    """
+    _ = bbox, frame_size, max_slack
+    return 0.0
 
 
 def evaluate_crossing(
@@ -132,6 +180,7 @@ def evaluate_crossing(
     required_direction: str | None = None,
     min_movement: float = MIN_MOVEMENT,
     endpoint_eps: float = ENDPOINT_EPSILON,
+    edge_slack: float = 0.0,
 ) -> CrossingCandidate:
     """Decide whether prev→curr is a confirmed finite-segment crossing."""
     dx = curr_point[0] - prev_point[0]
@@ -165,14 +214,27 @@ def evaluate_crossing(
 
     hit = segment_intersection(prev_point, curr_point, a, b, endpoint_eps=endpoint_eps)
     if hit is None:
-        return CrossingCandidate(
-            direction=direction,
-            intersection=curr_point,
-            prev_point=prev_point,
-            curr_point=curr_point,
-            accepted=False,
-            rejection_reason="outside_segment",
-        )
+        # Near-miss past an endpoint: real side flip whose infinite-line hit lies
+        # within object-sized slack of AB (multi-object / short counting lines).
+        slack = max(0.0, float(edge_slack))
+        near = None
+        if slack > 0:
+            params = _segment_intersection_params(prev_point, curr_point, a, b)
+            if params is not None:
+                t, _u, cand_hit = params
+                lo, hi = -endpoint_eps, 1.0 + endpoint_eps
+                if lo <= t <= hi and point_to_segment_distance(cand_hit, a, b) <= slack:
+                    near = cand_hit
+        if near is None:
+            return CrossingCandidate(
+                direction=direction,
+                intersection=curr_point,
+                prev_point=prev_point,
+                curr_point=curr_point,
+                accepted=False,
+                rejection_reason="outside_segment",
+            )
+        hit = near
 
     if required_direction and not direction_matches(direction, required_direction):
         return CrossingCandidate(

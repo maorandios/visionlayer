@@ -30,13 +30,17 @@ export const OBJECT_TYPE_TO_CLASSES: Record<VisionObjectType, readonly string[]>
 
 export const OBJECT_TYPE_LABELS: Record<VisionObjectType, string> = {
   person: "אדם",
-  vehicle: "רכב",
+  vehicle: "כלי רכב",
   car: "מכונית",
   truck: "משאית",
   bus: "אוטובוס",
   motorcycle: "אופנוע",
   bicycle: "אופניים",
 };
+
+/** Rule Wizard offers only family-level choices; detection still emits detailed classes. */
+export const RULE_WIZARD_OBJECT_TYPES = ["person", "vehicle"] as const;
+export type RuleWizardObjectType = (typeof RULE_WIZARD_OBJECT_TYPES)[number];
 
 export type MetricDefType =
   | "entries"

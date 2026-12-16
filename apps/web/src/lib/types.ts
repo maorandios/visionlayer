@@ -138,6 +138,8 @@ export type RuleConditions = {
   threshold?: number | null;
   operator?: "gte" | "gt" | "lte" | "lt" | "eq" | string | null;
   aggregation_window_seconds?: number | null;
+  /** Wizard «רק לספור» — each event carries cumulative unique count. */
+  running_count?: boolean | null;
   aggregation?: {
     metric?: string;
     window_seconds?: number;

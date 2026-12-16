@@ -112,9 +112,10 @@ DEFAULT_SCORE = 0.40
 # - bike ↔ moto: detector confusion
 # - car ↔ truck ↔ bus: large vehicles often get a second partial "car" box
 # Do NOT merge person↔vehicle (riders) or person↔bike.
+_VEHICLE_CONFUSED = frozenset({"car", "truck", "bus"})
 CONFUSED_CLASS_GROUPS = (
     frozenset({"bicycle", "motorcycle"}),
-    frozenset({"car", "truck", "bus"}),
+    _VEHICLE_CONFUSED,
 )
 # When confidences are close, prefer the more specific large-vehicle label.
 _VEHICLE_CLASS_RANK = {"bus": 3, "truck": 2, "car": 1}
@@ -407,6 +408,8 @@ def _postprocess(
                     bbox=(float(x1), float(y1), float(x2), float(y2)),
                 )
             )
+    # Vehicle twins (bus front as "car" + body as truck/bus) need looser
+    # geometric gates than bike/moto; applied inside the collapser per group.
     return _collapse_confused_classes(final, iou_thr=0.45, contain_thr=0.55)
 
 
@@ -418,14 +421,18 @@ def _collapse_confused_classes(
 ) -> list[RawDetection]:
     """Keep one label per overlapping look-alike group (bike/moto, car/truck/bus).
 
-    Uses IoU and intersection-over-smaller-area so a partial ``car`` box nested
-    inside a ``bus``/``truck`` is suppressed even when classic IoU is low.
+    Uses IoU, intersection-over-smaller-area, and center-in-larger so a partial
+    ``car`` box on bus headlights is suppressed even when classic IoU is low.
     """
     if len(dets) <= 1:
         return dets
     suppressed = [False] * len(dets)
     for group in CONFUSED_CLASS_GROUPS:
         idxs = [i for i, d in enumerate(dets) if d.class_name in group]
+        # Large vehicles: lower gates — headlight "car" vs body often has IoU < 0.45.
+        is_vehicle = group == _VEHICLE_CONFUSED
+        g_iou = 0.25 if is_vehicle else iou_thr
+        g_contain = 0.35 if is_vehicle else contain_thr
         for a in idxs:
             if suppressed[a]:
                 continue
@@ -433,11 +440,20 @@ def _collapse_confused_classes(
                 if a == b or suppressed[b]:
                     continue
                 overlap = _overlap_kind(
-                    dets[a].bbox, dets[b].bbox, iou_thr=iou_thr, contain_thr=contain_thr
+                    dets[a].bbox,
+                    dets[b].bbox,
+                    iou_thr=g_iou,
+                    contain_thr=g_contain,
+                    center_in_larger=is_vehicle,
                 )
                 if overlap is None:
                     continue
-                if _prefer_detection(dets[a], dets[b], containment=(overlap == "contain")):
+                if _prefer_detection(
+                    dets[a],
+                    dets[b],
+                    containment=(overlap in {"contain", "center"}),
+                    vehicle_pair=is_vehicle,
+                ):
                     suppressed[b] = True
                 else:
                     suppressed[a] = True
@@ -450,15 +466,21 @@ def _prefer_detection(
     b: RawDetection,
     *,
     containment: bool = False,
+    vehicle_pair: bool = False,
 ) -> bool:
     """True if ``a`` should win over ``b`` when both describe the same object."""
     area_a = _bbox_area(a.bbox)
     area_b = _bbox_area(b.bbox)
-    # Nested partial box: keep the larger (more complete) detection.
-    if containment and max(area_a, area_b) > 0:
-        if abs(area_a - area_b) / max(area_a, area_b) > 0.15:
+    larger = max(area_a, area_b)
+    # Nested / center-in-larger / big size gap: keep the more complete box.
+    # Night buses often get a high-conf tiny "car" on headlights — size wins.
+    if larger > 0:
+        size_gap = abs(area_a - area_b) / larger
+        if containment and size_gap > 0.12:
             return area_a >= area_b
-    # Clear confidence gap wins.
+        if vehicle_pair and size_gap > 0.45:
+            return area_a >= area_b
+    # Clear confidence gap wins (after size gates).
     if abs(a.confidence - b.confidence) >= 0.08:
         return a.confidence >= b.confidence
     # Near-tie: prefer more specific vehicle label, else bicycle over motorcycle.
@@ -471,7 +493,7 @@ def _prefer_detection(
         return True
     if a.class_name == "motorcycle" and b.class_name == "bicycle":
         return False
-    if abs(area_a - area_b) / max(area_a, area_b, 1.0) > 0.25:
+    if larger > 0 and abs(area_a - area_b) / larger > 0.25:
         return area_a >= area_b
     return a.confidence >= b.confidence
 
@@ -481,19 +503,45 @@ def _bbox_area(box: tuple[float, float, float, float]) -> float:
     return max(0.0, x2 - x1) * max(0.0, y2 - y1)
 
 
+def _bbox_center(box: tuple[float, float, float, float]) -> tuple[float, float]:
+    x1, y1, x2, y2 = box
+    return (0.5 * (x1 + x2), 0.5 * (y1 + y2))
+
+
+def _center_inside(
+    inner: tuple[float, float, float, float],
+    outer: tuple[float, float, float, float],
+    *,
+    margin: float = 0.08,
+) -> bool:
+    """True if ``inner`` center lies inside ``outer`` expanded by ``margin`` of outer size."""
+    ox1, oy1, ox2, oy2 = outer
+    ow, oh = max(1.0, ox2 - ox1), max(1.0, oy2 - oy1)
+    mx, my = ow * margin, oh * margin
+    cx, cy = _bbox_center(inner)
+    return (ox1 - mx) <= cx <= (ox2 + mx) and (oy1 - my) <= cy <= (oy2 + my)
+
+
 def _overlap_kind(
     a: tuple[float, float, float, float],
     b: tuple[float, float, float, float],
     *,
     iou_thr: float,
     contain_thr: float,
+    center_in_larger: bool = False,
 ) -> str | None:
-    """Return ``iou``, ``contain``, or None if boxes do not conflict."""
+    """Return ``iou``, ``contain``, ``center``, or None if boxes do not conflict."""
     iou = _iou_xyxy(a, b)
     if iou >= iou_thr:
         return "iou"
     if _ioa_smaller(a, b) >= contain_thr:
         return "contain"
+    if center_in_larger:
+        area_a, area_b = _bbox_area(a), _bbox_area(b)
+        if area_a <= area_b and _center_inside(a, b):
+            return "center"
+        if area_b < area_a and _center_inside(b, a):
+            return "center"
     return None
 
 

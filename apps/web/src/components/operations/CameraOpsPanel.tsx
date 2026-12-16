@@ -7,6 +7,7 @@ import { ActivityPanel } from "@/components/operations/ActivityPanel";
 import { CameraAiTestBar } from "@/components/operations/CameraAiTestBar";
 import { EventDetailView } from "@/components/events/EventDetailView";
 import { EventTimeline } from "@/components/events/EventTimeline";
+import { CameraGeometriesSection } from "@/components/operations/CameraGeometriesSection";
 import { RulesList } from "@/components/rules/RulesList";
 import { RuleWizard } from "@/components/rules/wizard/RuleWizard";
 import { Button } from "@/components/ui/Button";
@@ -45,6 +46,11 @@ type Props = {
   onToggleRule: (ruleId: string, enabled: boolean) => Promise<void>;
   onCameraUpdated?: () => void;
   onDataChanged?: () => void;
+  /** Highlight geometry on the camera stage while browsing Rules. */
+  selectedZoneId?: string | null;
+  selectedLineId?: string | null;
+  onSelectZone?: (zoneId: string | null) => void;
+  onSelectLine?: (lineId: string | null) => void;
 };
 
 function PanelBack({
@@ -81,6 +87,10 @@ export function CameraOpsPanel({
   onToggleRule,
   onCameraUpdated,
   onDataChanged,
+  selectedZoneId = null,
+  selectedLineId = null,
+  onSelectZone,
+  onSelectLine,
 }: Props) {
   const router = useRouter();
   const { token } = useAuth();
@@ -209,6 +219,34 @@ export function CameraOpsPanel({
     } finally {
       setBusy(false);
     }
+  }
+
+  async function deleteZoneGeom(zoneId: string) {
+    if (!token) return;
+    await api.zones.delete(token, zoneId);
+    if (selectedZoneId === zoneId) onSelectZone?.(null);
+    showToast(t("geometryDeletedToast"), 2200);
+    await afterDataChange("rules");
+  }
+
+  async function deleteLineGeom(lineId: string) {
+    if (!token) return;
+    await api.lines.delete(token, lineId);
+    if (selectedLineId === lineId) onSelectLine?.(null);
+    showToast(t("geometryDeletedToast"), 2200);
+    await afterDataChange("rules");
+  }
+
+  async function deleteAllGeometries() {
+    if (!token) return;
+    await Promise.all([
+      ...zones.map((z) => api.zones.delete(token, z.id)),
+      ...lines.map((ln) => api.lines.delete(token, ln.id)),
+    ]);
+    onSelectZone?.(null);
+    onSelectLine?.(null);
+    showToast(t("geometriesClearedToast"), 2200);
+    await afterDataChange("rules");
   }
 
   const online = camera.enabled && camera.status === "online";
@@ -399,19 +437,33 @@ export function CameraOpsPanel({
         ) : null}
 
         {tab === "rules" ? (
-          <RulesList
-            rules={rules}
-            names={ruleNames}
-            onCreate={() => setView({ kind: "rule-create" })}
-            onOpen={(ruleId) => setView({ kind: "rule-edit", ruleId })}
-            onEdit={(ruleId) => setView({ kind: "rule-edit", ruleId })}
-            onToggle={(ruleId, enabled) => void toggleRuleRow(ruleId, enabled)}
-            onDelete={(ruleId) => {
-              const found = rules.find((r) => r.id === ruleId) ?? null;
-              setPendingDeleteRule(found);
-            }}
-            togglingId={togglingRuleId}
-          />
+          <div className="space-y-5" data-testid="camera-tab-rules-wrap">
+            <CameraGeometriesSection
+              zones={zones}
+              lines={lines}
+              rules={rules}
+              selectedZoneId={selectedZoneId}
+              selectedLineId={selectedLineId}
+              onSelectZone={onSelectZone}
+              onSelectLine={onSelectLine}
+              onDeleteZone={deleteZoneGeom}
+              onDeleteLine={deleteLineGeom}
+              onDeleteAll={deleteAllGeometries}
+            />
+            <RulesList
+              rules={rules}
+              names={ruleNames}
+              onCreate={() => setView({ kind: "rule-create" })}
+              onOpen={(ruleId) => setView({ kind: "rule-edit", ruleId })}
+              onEdit={(ruleId) => setView({ kind: "rule-edit", ruleId })}
+              onToggle={(ruleId, enabled) => void toggleRuleRow(ruleId, enabled)}
+              onDelete={(ruleId) => {
+                const found = rules.find((r) => r.id === ruleId) ?? null;
+                setPendingDeleteRule(found);
+              }}
+              togglingId={togglingRuleId}
+            />
+          </div>
         ) : null}
       </div>
 

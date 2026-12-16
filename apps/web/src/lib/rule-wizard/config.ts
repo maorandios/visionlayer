@@ -8,6 +8,7 @@ import {
   OBJECT_TYPES,
   OBJECT_TYPE_LABELS,
   OBJECT_TYPE_TO_CLASSES,
+  RULE_WIZARD_OBJECT_TYPES,
   VEHICLE_CLASSES as VEHICLE_CLASSES_SSOT,
   type VisionObjectType,
 } from "@/lib/vision-capabilities";
@@ -212,6 +213,22 @@ export function objectForClasses(classes: string[]): WizardObjectId | null {
   return null;
 }
 
+const VEHICLE_CLASS_SET = new Set<string>(VEHICLE_CLASSES_SSOT);
+
+/**
+ * Map stored rule classes onto the Rule Wizard's family choices (person | vehicle).
+ * Detailed subclasses (car/truck/…) coarsen to vehicle so edit UI stays at family level.
+ */
+export function ruleWizardObjectForClasses(classes: string[]): WizardObjectId | null {
+  const normalized = [...new Set(classes.map((c) => c.trim().toLowerCase()).filter(Boolean))];
+  if (normalized.length === 0) return null;
+  if (normalized.length === 1 && normalized[0] === "person") return "person";
+  if (normalized.every((c) => VEHICLE_CLASS_SET.has(c))) return "vehicle";
+  const exact = objectForClasses(normalized);
+  if (exact === "person" || exact === "vehicle") return exact;
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Capabilities — only combinations the backend can execute are offered.
 // ---------------------------------------------------------------------------
@@ -252,7 +269,12 @@ export function availableObjects(
   action: WizardActionId | null,
   caps: VisionCapabilities = CURRENT_CAPABILITIES,
 ): ObjectDef[] {
-  return OBJECTS.filter((o) => (action ? isCombinationSupported(action, o.id, caps) : isObjectSupported(o.id, caps)));
+  const allowed = new Set<string>(RULE_WIZARD_OBJECT_TYPES);
+  return OBJECTS.filter(
+    (o) =>
+      allowed.has(o.id) &&
+      (action ? isCombinationSupported(action, o.id, caps) : isObjectSupported(o.id, caps)),
+  );
 }
 
 // ---------------------------------------------------------------------------

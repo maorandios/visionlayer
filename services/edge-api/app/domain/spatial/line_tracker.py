@@ -84,6 +84,7 @@ class LineCrossingTracker:
         at: datetime,
         observed: bool = True,
         required_direction: str | None = None,
+        edge_slack: float = 0.0,
     ) -> LineCrossTransition | None:
         self._last_rejections = []
         if not observed:
@@ -148,6 +149,7 @@ class LineCrossingTracker:
             required_direction=required_direction,
             min_movement=self._min_movement,
             endpoint_eps=self._endpoint_eps,
+            edge_slack=float(edge_slack or 0.0),
         )
 
         prev_point = prev.last_point

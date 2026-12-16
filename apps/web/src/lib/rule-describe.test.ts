@@ -38,7 +38,7 @@ function rule(partial: Partial<Rule["conditions"]>, extra: Partial<Rule> = {}): 
 describe("describeRule", () => {
   it("line crossing reads like a sentence with direction", () => {
     const d = describeRule(rule({ trigger: "line_cross", line_id: "l_1", direction: "a_to_b" }), names);
-    expect(d.when).toBe('רכב חוצה את "שער A" בכיוון החץ שנבחר');
+    expect(d.when).toBe('כלי רכב חוצה את "שער A" בכיוון החץ שנבחר');
     expect(d.where).toBe("חניון ראשי");
     expect(d.action).toBe("שליחת התראה ויצירת אירוע");
     expect(d.triggerKind).toBe("line");
@@ -49,10 +49,10 @@ describe("describeRule", () => {
     expect(describeRule(rule({ trigger: "zone_enter", zone_id: "z_1", object_classes: ["person"] }), names).when).toBe(
       'אדם נכנס ל"המחסן"',
     );
-    expect(describeRule(rule({ trigger: "zone_exit", zone_id: "z_1" }), names).when).toBe('רכב יוצא מ"המחסן"');
+    expect(describeRule(rule({ trigger: "zone_exit", zone_id: "z_1" }), names).when).toBe('כלי רכב יוצא מ"המחסן"');
     expect(
       describeRule(rule({ trigger: "zone_presence", zone_id: "z_1", min_duration_seconds: 0 }), names).when,
-    ).toBe('רכב נמצא ב"המחסן"');
+    ).toBe('כלי רכב נמצא ב"המחסן"');
   });
 
   it("dwell includes the duration", () => {
@@ -167,7 +167,7 @@ describe("operational Rules list helpers", () => {
       rule({ trigger: "line_cross", line_id: "l_1", direction: "a_to_b", object_classes: ["car", "truck", "bus", "motorcycle"] }),
       names,
     );
-    expect(line).toBe("רכב · החץ שנבחר · שער A");
+    expect(line).toBe("כלי רכב · החץ שנבחר · שער A");
     expect(line).not.toMatch(/a_to_b|line_cross|trigger|operator|aggregation/);
 
     const dwell = ruleContextLine(

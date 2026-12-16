@@ -354,13 +354,20 @@ _aggregation = aggregation_from_conditions
 
 def counter_key_for_rule(rule: RuleSnapshot, ctx: DetectionContext) -> str:
     c = rule.conditions
+    classes = [str(x).strip().lower() for x in (c.get("object_classes") or []) if str(x).strip()]
+    families = c.get("object_families") or []
+    # Multi-class / family rules share one bucket (e.g. all vehicles), not per label.
+    if len(classes) > 1 or families:
+        class_token = family_of(ctx.stabilized_class or ctx.object_class) or "MULTI"
+    else:
+        class_token = ctx.object_class
     parts = [
         "cnt",
         rule.id,
         ctx.camera_id,
         str(c.get("zone_id") or ""),
         str(c.get("line_id") or ""),
-        ctx.object_class,
+        str(class_token),
         str(c.get("direction") or "any"),
     ]
     return "|".join(parts)

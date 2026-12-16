@@ -69,6 +69,32 @@ def test_crossing_beyond_endpoint_b_rejects_outside_segment() -> None:
     assert cand.rejection_reason == "outside_segment"
 
 
+def test_past_endpoint_rejected_without_edge_slack() -> None:
+    """Contact past the endpoint must not count — keeps lane-specific lines honest."""
+    prev, curr = (0.74, 0.7), (0.74, 0.3)  # ~0.04 past endpoint B=0.7
+    assert segment_intersection(prev, curr, LINE_A, LINE_B) is None
+    rejected = evaluate_crossing(prev, curr, LINE_A, LINE_B)
+    assert rejected.accepted is False
+    assert rejected.rejection_reason == "outside_segment"
+
+
+def test_adjacent_lane_does_not_fire_short_right_lane_line() -> None:
+    """Regression: left-lane car must not trigger a right-lane-only Jackson line."""
+    # Live user line: right lane ≈ x 0.43–0.60; false event had point x≈0.38.
+    short = [[0.432, 0.624], [0.602, 0.565]]
+    from app.domain.spatial.lines import edge_slack_from_bbox, normalize_line_points
+
+    a, b = normalize_line_points(short)
+    slack = edge_slack_from_bbox([400, 500, 560, 620], [1920, 1080])
+    assert slack == 0.0
+    left_lane = evaluate_crossing((0.38, 0.55), (0.38, 0.70), a, b, edge_slack=slack)
+    assert left_lane.accepted is False
+    assert left_lane.rejection_reason == "outside_segment"
+    # Same motion inside the drawn segment still counts.
+    on_lane = evaluate_crossing((0.52, 0.55), (0.52, 0.70), a, b, edge_slack=slack)
+    assert on_lane.accepted is True
+
+
 def test_crossing_near_endpoint_within_epsilon_accepted() -> None:
     # Parametric u ≈ -ENDPOINT_EPSILON/2 on AB → still inside [−eps, 1+eps]
     # u = (x - 0.3) / 0.4; want u = -ENDPOINT_EPSILON / 2

@@ -79,7 +79,7 @@ export function triggerKind(rule: Rule): TriggerKind {
   return "zone";
 }
 
-/** Object label for a class list: wizard group label ("רכב") when it matches, else joined classes. */
+/** Object label for a class list: wizard group label ("כלי רכב") when it matches, else joined classes. */
 export function objectLabel(classes: string[] | undefined): string {
   const list = classes ?? [];
   const id = objectForClasses(list);
@@ -285,7 +285,7 @@ export function ruleDisplayName(rule: Rule, names: RuleNames = {}): string {
   return when || stored || "חוק";
 }
 
-/** Object class label for list rows ("אדם", "רכב", …). */
+/** Object class label for list rows ("אדם", "כלי רכב", …). */
 export function ruleObjectLine(rule: Rule): string {
   const classes = rule.conditions.object_classes ?? [];
   return triggerKind(rule) === "count" ? objectPlural(classes) : objectLabel(classes);

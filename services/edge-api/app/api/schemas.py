@@ -159,6 +159,8 @@ class RuleConditions(BaseModel):
     operator: Literal["gte", "gt", "lte", "lt", "eq"] | None = "gte"
     aggregation_window_seconds: int | None = Field(default=None, ge=1)
     aggregation: dict[str, Any] | None = None
+    # Wizard "רק לספור": each matching spatial event carries cumulative unique count.
+    running_count: bool | None = None
 
     @model_validator(mode="after")
     def require_object_filter(self) -> RuleConditions:

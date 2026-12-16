@@ -158,6 +158,7 @@ function typeLabelHe(type: string): string {
     case "dwell":
       return "שהייה";
     case "count_threshold":
+    case "count_progress":
       return "ספירה";
     case "zone_presence":
     case "presence":

@@ -6,6 +6,7 @@ import {
   availableObjects,
   isCombinationSupported,
   objectForClasses,
+  ruleWizardObjectForClasses,
   spatialRequirement,
 } from "@/lib/rule-wizard/config";
 import {
@@ -61,7 +62,17 @@ describe("config", () => {
       "חצה קו",
       "הכמות עברה סף",
     ]);
-    expect(OBJECTS.map((o) => o.label)).toEqual(["אדם", "רכב", "מכונית", "משאית", "אוטובוס", "אופנוע", "אופניים"]);
+    expect(OBJECTS.map((o) => o.label)).toEqual([
+      "אדם",
+      "כלי רכב",
+      "מכונית",
+      "משאית",
+      "אוטובוס",
+      "אופנוע",
+      "אופניים",
+    ]);
+    expect(availableObjects(null).map((o) => o.id)).toEqual(["person", "vehicle"]);
+    expect(availableObjects(null).map((o) => o.label)).toEqual(["אדם", "כלי רכב"]);
     for (const a of ACTIONS) {
       for (const token of ["zone_presence", "line_cross", "count_threshold", "a_to_b"]) {
         expect(`${a.label} ${a.description}`).not.toContain(token);
@@ -76,9 +87,18 @@ describe("config", () => {
     expect(objectForClasses(["dog"])).toBeNull();
   });
 
-  it("only offers supported combinations", () => {
-    expect(isCombinationSupported("line_cross", "truck")).toBe(true);
-    expect(availableObjects("count").map((o) => o.id)).toContain("vehicle");
+  it("coarsens detailed vehicle subclasses to vehicle in the Rule Wizard", () => {
+    expect(ruleWizardObjectForClasses(["truck"])).toBe("vehicle");
+    expect(ruleWizardObjectForClasses(["car", "bus"])).toBe("vehicle");
+    expect(ruleWizardObjectForClasses(["person"])).toBe("person");
+    expect(ruleWizardObjectForClasses(["dog"])).toBeNull();
+  });
+
+  it("only offers person and vehicle in the Rule Wizard", () => {
+    expect(isCombinationSupported("line_cross", "vehicle")).toBe(true);
+    expect(availableObjects("count").map((o) => o.id)).toEqual(["person", "vehicle"]);
+    expect(availableObjects(null).map((o) => o.id)).not.toContain("truck");
+    expect(availableObjects(null).map((o) => o.id)).not.toContain("car");
   });
 });
 
@@ -139,17 +159,17 @@ describe("computeSteps — universal flow", () => {
 // ---------------------------------------------------------------------------
 
 describe("wizardToRule — required flows", () => {
-  it("line_cross truck with direction → valid schema", () => {
-    const s = state({ action: "line_cross", object: "truck", lineId: "l_gate", direction: "a_to_b" });
+  it("line_cross vehicle with direction → expands to vehicle classes", () => {
+    const s = state({ action: "line_cross", object: "vehicle", lineId: "l_gate", direction: "a_to_b" });
     expect(firstIncompleteStep(s)).toBeNull();
     const payload = wizardToRule(s, { name: suggestRuleName(s, names) });
     expect(payload).toEqual({
-      name: "משאית חוצה שער כניסה — כניסה",
+      name: "כלי רכב חוצה שער כניסה — כניסה",
       enabled: true,
       cooldown_seconds: 30,
       actions: [{ type: "create_event" }],
       conditions: {
-        object_classes: ["truck"],
+        object_classes: ["car", "truck", "bus", "motorcycle"],
         camera_id: "cam_1",
         trigger: "line_cross",
         line_id: "l_gate",
@@ -180,7 +200,7 @@ describe("wizardToRule — required flows", () => {
     const p = wizardToRule(s);
     expect(p.conditions.object_classes).toEqual(["car", "truck", "bus", "motorcycle"]);
     expect(p.conditions.direction).toBe("b_to_a");
-    expect(describeRule(asRule(p), names).when).toBe('רכב חוצה את "שער כניסה" בכיוון יציאה');
+    expect(describeRule(asRule(p), names).when).toBe('כלי רכב חוצה את "שער כניסה" בכיוון יציאה');
   });
 
   it("count: at least 5 trucks leaving a zone within 10 minutes", () => {
@@ -226,20 +246,25 @@ describe("wizardToRule — required flows", () => {
     expect(describeRule(asRule(p), names).when).toBe('לפחות 5 משאיות חוצות את "שער כניסה" בתוך 10 דקות');
   });
 
-  it("count without a threshold falls back to the underlying trigger", () => {
+  it("count without a threshold records running_count on the underlying trigger", () => {
     const s = state({ action: "count", object: "vehicle", countMode: "zone", zoneId: "z_store", countThresholdEnabled: false });
     expect(wizardToRule(s).conditions.trigger).toBe("zone_enter");
+    expect(wizardToRule(s).conditions.running_count).toBe(true);
     const l = state({ action: "count", object: "vehicle", countMode: "line", lineId: "l_gate", countThresholdEnabled: false });
-    expect(wizardToRule(l).conditions.trigger).toBe("line_cross");
-    expect(wizardToRule(l).conditions.threshold).toBeUndefined();
+    const lc = wizardToRule(l).conditions;
+    expect(lc.trigger).toBe("line_cross");
+    expect(lc.running_count).toBe(true);
+    expect(lc.threshold).toBeUndefined();
+    expect(ruleToWizard(asRule(wizardToRule(l))).action).toBe("count");
+    expect(ruleToWizard(asRule(wizardToRule(l))).countThresholdEnabled).toBe(false);
   });
 
   it("'detected' uses the full-frame zone with zero presence time", () => {
     const s = state({ action: "detected", object: "vehicle", zoneId: "z_full" });
     const p = wizardToRule(s, { name: suggestRuleName(s, names) });
-    expect(p.name).toBe("רכב זוהה במצלמה");
+    expect(p.name).toBe("כלי רכב זוהה במצלמה");
     expect(p.conditions).toMatchObject({ trigger: "zone_presence", zone_id: "z_full", min_duration_seconds: 0 });
-    expect(describeRule(asRule(p), names).when).toBe("רכב זוהה במצלמה");
+    expect(describeRule(asRule(p), names).when).toBe("כלי רכב זוהה במצלמה");
     expect(isFullFramePoints(FULL_FRAME_POINTS)).toBe(true);
     expect(isFullFramePoints([[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]])).toBe(false);
   });
@@ -280,11 +305,11 @@ describe("ruleToWizard — editing round-trip", () => {
     { action: "zone_exit", object: "vehicle", zoneId: "z_store" },
     { action: "zone_presence", object: "person", zoneId: "z_store" },
     { action: "dwell", object: "person", zoneId: "z_store", durationSeconds: 45 },
-    { action: "line_cross", object: "truck", lineId: "l_gate", direction: "a_to_b" },
-    { action: "detected", object: "car", zoneId: "z_full" },
+    { action: "line_cross", object: "vehicle", lineId: "l_gate", direction: "a_to_b" },
+    { action: "detected", object: "vehicle", zoneId: "z_full" },
     {
       action: "count",
-      object: "truck",
+      object: "vehicle",
       countMode: "line",
       lineId: "l_gate",
       direction: "any",
@@ -293,7 +318,7 @@ describe("ruleToWizard — editing round-trip", () => {
     },
     {
       action: "count",
-      object: "truck",
+      object: "vehicle",
       countMode: "zone_exit",
       zoneId: "z_store",
       countThreshold: 5,
@@ -391,14 +416,16 @@ describe("preview", () => {
     const r = previewRule(state({ action: "detected", object: "vehicle" })) as Rule;
     expect(r.conditions.zone_id).toBe(FULL_FRAME_PLACEHOLDER_ID);
     const d = describeRule(r, { ...names, isFullFrameZone: (id) => id === FULL_FRAME_PLACEHOLDER_ID });
-    expect(d.when).toBe("רכב זוהה במצלמה");
+    expect(d.when).toBe("כלי רכב זוהה במצלמה");
   });
 
   it("uses the shared description utility and reads as one sentence", () => {
-    const s = state({ action: "line_cross", object: "truck", lineId: "l_gate", direction: "a_to_b" });
+    const s = state({ action: "line_cross", object: "vehicle", lineId: "l_gate", direction: "a_to_b" });
     const r = previewRule(s);
     expect(r).not.toBeNull();
-    expect(ruleSentence(r as Rule, names)).toBe('כאשר משאית חוצה את "שער כניסה" בכיוון כניסה במצלמת "שער ראשי" — צור אירוע.');
+    expect(ruleSentence(r as Rule, names)).toBe(
+      'כאשר כלי רכב חוצה את "שער כניסה" בכיוון כניסה במצלמת "שער ראשי" — צור אירוע.',
+    );
   });
 
   it("count threshold preview reads as a natural sentence", () => {

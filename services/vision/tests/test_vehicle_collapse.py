@@ -61,3 +61,21 @@ def test_bike_moto_still_collapsed() -> None:
     out = _collapse_confused_classes(dets, iou_thr=0.45, contain_thr=0.55)
     assert len(out) == 1
     assert out[0].class_name == "motorcycle"
+
+
+def test_high_conf_headlight_car_yields_to_large_truck() -> None:
+    """Night bus: tiny bright 'car' on grille must not survive beside the body box."""
+    truck = RawDetection("truck", 0.64, (200.0, 80.0, 520.0, 420.0))
+    car = RawDetection("car", 0.82, (280.0, 300.0, 400.0, 400.0))
+    out = _collapse_confused_classes([truck, car], iou_thr=0.45, contain_thr=0.55)
+    assert len(out) == 1
+    assert out[0].class_name == "truck"
+
+
+def test_front_car_center_inside_bus_low_iou() -> None:
+    """Headlight box mostly below bus mid-body — IoU low, center still inside."""
+    bus = RawDetection("bus", 0.70, (100.0, 50.0, 400.0, 350.0))
+    car = RawDetection("car", 0.85, (180.0, 280.0, 320.0, 380.0))
+    out = _collapse_confused_classes([bus, car], iou_thr=0.45, contain_thr=0.55)
+    assert len(out) == 1
+    assert out[0].class_name == "bus"

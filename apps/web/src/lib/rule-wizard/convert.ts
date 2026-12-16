@@ -4,7 +4,7 @@
  *   RuleWizardState  ──wizardToRule──►  Rule payload (conditions / actions)   ← source of truth
  *   Rule             ──ruleToWizard──►  RuleWizardState (+ legacy notes for things the wizard can't edit)
  */
-import { OBJECT_BY_ID, VEHICLE_CLASSES, objectForClasses, verb } from "@/lib/rule-wizard/config";
+import { OBJECT_BY_ID, ruleWizardObjectForClasses, verb } from "@/lib/rule-wizard/config";
 import { DEFAULT_WIZARD_STATE, type LegacyInfo, type RuleWizardState, type WizardActionId } from "@/lib/rule-wizard/types";
 import { objectClassHe } from "@/lib/format";
 import type { Rule, RuleAction, RuleConditions, Zone } from "@/lib/types";
@@ -120,8 +120,13 @@ export function wizardToRule(state: RuleWizardState, opts: { name?: string } = {
           ...(viaExit ? { count_on: "zone_exit" } : {}),
         };
       } else {
-        // No threshold: each occurrence is recorded as the matching spatial event.
+        // Running count: each occurrence is an event that includes the cumulative unique total.
         conditions.trigger = viaLine ? "line_cross" : viaExit ? "zone_exit" : "zone_enter";
+        conditions.running_count = true;
+        conditions.aggregation = {
+          metric: "unique_objects",
+          ...(viaExit ? { count_on: "zone_exit" } : {}),
+        };
       }
       break;
     }
@@ -194,16 +199,9 @@ export function ruleToWizard(rule: Rule, opts: RuleToWizardOptions = {}): RuleWi
   const notes: string[] = [];
   const legacy: LegacyInfo = { notes, objectClasses: null, countOperator: null, presenceDurationSeconds: null };
 
-  // object
+  // object — Rule Wizard is family-level (person | vehicle); detection stays detailed.
   const classes = c.object_classes ?? [];
-  let object = objectForClasses(classes);
-  if (
-    !object &&
-    classes.length === 1 &&
-    (VEHICLE_CLASSES as readonly string[]).includes(classes[0])
-  ) {
-    object = objectForClasses(classes);
-  }
+  const object = ruleWizardObjectForClasses(classes);
   if (!object) {
     legacy.objectClasses = [...classes];
     notes.push(`סוג האובייקט "${classes.map((x) => objectClassHe(x)).join(", ")}" נשמר כפי שהוא ואינו ניתן לעריכה כאן.`);
@@ -223,14 +221,26 @@ export function ruleToWizard(rule: Rule, opts: RuleToWizardOptions = {}): RuleWi
   switch (trigger) {
     case "zone_enter":
     case "zone_exit":
-      action = trigger;
+      if (c.running_count) {
+        action = "count";
+        countMode = trigger === "zone_exit" || c.aggregation?.count_on === "zone_exit" ? "zone_exit" : "zone";
+        countThresholdEnabled = false;
+      } else {
+        action = trigger;
+      }
       break;
     case "dwell":
       action = "dwell";
       durationSeconds = minDur > 0 ? minDur : DEFAULT_WIZARD_STATE.durationSeconds;
       break;
     case "line_cross":
-      action = "line_cross";
+      if (c.running_count) {
+        action = "count";
+        countMode = "line";
+        countThresholdEnabled = false;
+      } else {
+        action = "line_cross";
+      }
       break;
     case "count_threshold": {
       action = "count";

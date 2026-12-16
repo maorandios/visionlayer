@@ -120,7 +120,7 @@ export function StepObject() {
           לחוק זה הוגדר סוג אובייקט שאינו מופיע כאן; הוא יישמר כפי שהוא אלא אם תבחרו סוג אחר.
         </p>
       ) : null}
-      <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3" data-testid="wizard-object-list">
+      <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="wizard-object-list">
         {availableObjects(null).map((o) => {
           const ok = available.has(o.id);
           return (

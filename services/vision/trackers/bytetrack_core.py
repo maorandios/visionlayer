@@ -343,4 +343,24 @@ class ByteTrackerCore:
         ious = iou_batch(track_boxes, dets)
         # BYTETracker uses iou_distance (= 1 - IoU) with thresh≈0.8 → accept IoU ≥ ~0.2
         cost = 1.0 - ious
+        # Gate lateral ID swaps between adjacent vehicles: reject pairs whose
+        # centers are farther than ~0.85× combined box diagonals even if IoU
+        # is barely above the match floor (busy multi-lane scenes).
+        t_cx = 0.5 * (track_boxes[:, 0] + track_boxes[:, 2])
+        t_cy = 0.5 * (track_boxes[:, 1] + track_boxes[:, 3])
+        d_cx = 0.5 * (dets[:, 0] + dets[:, 2])
+        d_cy = 0.5 * (dets[:, 1] + dets[:, 3])
+        t_diag = np.sqrt(
+            np.clip(track_boxes[:, 2] - track_boxes[:, 0], 1.0, None) ** 2
+            + np.clip(track_boxes[:, 3] - track_boxes[:, 1], 1.0, None) ** 2
+        )
+        d_diag = np.sqrt(
+            np.clip(dets[:, 2] - dets[:, 0], 1.0, None) ** 2
+            + np.clip(dets[:, 3] - dets[:, 1], 1.0, None) ** 2
+        )
+        dist = np.sqrt(
+            (t_cx[:, None] - d_cx[None, :]) ** 2 + (t_cy[:, None] - d_cy[None, :]) ** 2
+        )
+        max_dist = 0.85 * (t_diag[:, None] + d_diag[None, :])
+        cost = np.where(dist > max_dist, 1.0, cost).astype(np.float32)
         return linear_assignment(cost, float(match_thresh))
