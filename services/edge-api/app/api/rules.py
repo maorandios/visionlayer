@@ -54,8 +54,12 @@ async def _validate_references(
     line_id = conditions.get("line_id")
     trigger = infer_trigger(conditions)
 
-    if not conditions.get("object_classes"):
-        errors.append("חובה לציין לפחות מחלקת אובייקט אחת")
+    # Families alone (PERSON|VEHICLE) are valid; at least one of classes/families is required.
+    # When both are present, detailed classes win (see vision_taxonomy.expand_object_filter).
+    has_classes = any(str(c).strip() for c in (conditions.get("object_classes") or []))
+    has_families = any(str(f).strip() for f in (conditions.get("object_families") or []))
+    if not has_classes and not has_families:
+        errors.append("חובה לציין לפחות מחלקת אובייקט או משפחת אובייקטים")
 
     if camera_id and await db.get(Camera, camera_id) is None:
         errors.append(f"מצלמה לא נמצאה: {camera_id}")

@@ -16,7 +16,8 @@ export const OBJECT_TYPES = [
 
 export type VisionObjectType = (typeof OBJECT_TYPES)[number];
 
-export const VEHICLE_CLASSES = ["car", "truck", "bus", "motorcycle"] as const;
+/** Keep in sync with edge-api vision_taxonomy.VEHICLE_CLASSES (includes bicycle). */
+export const VEHICLE_CLASSES = ["car", "truck", "bus", "motorcycle", "bicycle"] as const;
 
 export const OBJECT_TYPE_TO_CLASSES: Record<VisionObjectType, readonly string[]> = {
   person: ["person"],

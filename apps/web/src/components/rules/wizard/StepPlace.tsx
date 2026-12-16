@@ -11,25 +11,32 @@ import { StepTitle, useWizard } from "@/components/rules/wizard/wizard-context";
 import { api } from "@/lib/api";
 import type { Point } from "@/lib/polygon";
 import { spatialRequirement } from "@/lib/rule-wizard/config";
+import { SCENARIO_BY_ID } from "@/lib/rule-wizard/scenarios";
 import type { Zone } from "@/lib/types";
 import { useAuth } from "@/providers/AuthProvider";
 
 export function StepPlace() {
   const { state } = useWizard();
+  if (state.scenarioId) {
+    const sc = SCENARIO_BY_ID[state.scenarioId];
+    if (sc.geometry === "line") return <PlaceLineSetup />;
+    if (sc.geometry === "zone_or_full_frame") return <PlaceDetected />;
+    return <PlaceZone />;
+  }
   const need = spatialRequirement(state.action, state.countMode);
   if (need === "line") return <PlaceLineSetup />;
   if (state.action === "detected") return <PlaceDetected />;
   return <PlaceZone />;
 }
 
-/** Detected in camera — full field of view (default) or a specific zone. */
+/** Full field of view (default) or a specific zone — security presence / after-hours / detected. */
 function PlaceDetected() {
-  const { state, choose, zones } = useWizard();
+  const { state, choose, update, zones } = useWizard();
   const [creating, setCreating] = useState(false);
   const list = zones
     .filter((z) => z.camera_id === state.cameraId && z.enabled)
     .filter((z, i, arr) => arr.findIndex((x) => x.id === z.id) === i);
-  const fullFrame = !state.zoneId;
+  const fullFrame = state.useFullFrame || !state.zoneId;
 
   if (creating) {
     return (
@@ -38,7 +45,7 @@ function PlaceDetected() {
         <InlineZoneCreator
           onCancel={() => setCreating(false)}
           onCreated={(zone) => {
-            choose({ zoneId: zone.id });
+            choose({ zoneId: zone.id, useFullFrame: false });
             setCreating(false);
           }}
         />
@@ -54,7 +61,7 @@ function PlaceDetected() {
           <PlaceCard
             selected={fullFrame}
             name="כל שדה הראייה"
-            onClick={() => choose({ zoneId: null })}
+            onClick={() => choose({ zoneId: null, useFullFrame: true })}
             preview={
               <CameraSnapshot
                 cameraId={state.cameraId}
@@ -69,16 +76,23 @@ function PlaceDetected() {
         {list.map((z, i) => (
           <li key={`${z.id}-${i}`}>
             <PlaceCard
-              selected={state.zoneId === z.id}
+              selected={!fullFrame && state.zoneId === z.id}
               name={z.name}
-              onClick={() => choose({ zoneId: z.id })}
+              onClick={() => choose({ zoneId: z.id, useFullFrame: false })}
               preview={<CameraSnapshot cameraId={z.camera_id} zone={z} rounded="rounded-none" className="border-0" />}
               testId="wizard-zone-card"
             />
           </li>
         ))}
         <li>
-          <NewPlaceCard label="אזור מסוים חדש" onClick={() => setCreating(true)} testId="wizard-zone-new" />
+          <NewPlaceCard
+            label="אזור מסוים חדש"
+            onClick={() => {
+              update({ useFullFrame: false });
+              setCreating(true);
+            }}
+            testId="wizard-zone-new"
+          />
         </li>
       </ul>
     </div>
@@ -96,11 +110,15 @@ function PlaceZone() {
     .filter((z) => z.camera_id === state.cameraId && z.enabled)
     .filter((z, i, arr) => arr.findIndex((x) => x.id === z.id) === i);
   const question =
-    state.action === "zone_exit"
-      ? "מאיזה אזור?"
-      : state.action === "zone_enter"
-        ? "לאיזה אזור?"
-        : "באיזה אזור?";
+    state.scenarioId === "restricted_area_intrusion"
+      ? "באיזה אזור מוגבל?"
+      : state.scenarioId === "extended_presence" || state.scenarioId === "vehicle_passage_dwell"
+        ? "באיזה אזור?"
+        : state.action === "zone_exit"
+          ? "מאיזה אזור?"
+          : state.action === "zone_enter"
+            ? "לאיזה אזור?"
+            : "באיזה אזור?";
 
   if (creating || list.length === 0) {
     return (
@@ -151,7 +169,7 @@ export function InlineZoneCreator({
   onCancel?: () => void;
 }) {
   const { token } = useAuth();
-  const { state, addZone } = useWizard();
+  const { state, addZone, update } = useWizard();
   const bg = useSnapshotUrl(state.cameraId);
   const [name, setName] = useState("");
   const [points, setPoints] = useState<Point[]>([]);
@@ -178,6 +196,9 @@ export function InlineZoneCreator({
         enabled: true,
       });
       addZone(zone);
+      update({
+        sessionCreatedZoneIds: [...state.sessionCreatedZoneIds, zone.id],
+      });
       onCreated(zone);
     } catch (e) {
       setError(e instanceof Error ? e.message : "שמירת האזור נכשלה.");

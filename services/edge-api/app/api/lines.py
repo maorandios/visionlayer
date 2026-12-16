@@ -12,8 +12,13 @@ from app.adapters.db import get_db
 from app.adapters.models import Camera, Line
 from app.api.schemas import LineCreate, LineResponse, LineUpdate
 from app.core.deps import CurrentUser, get_current_user
-from app.core.errors import NotFoundError, ValidationAppError
+from app.core.errors import ConflictError, NotFoundError, ValidationAppError
 from app.core.ids import id_from_name, new_id
+from app.domain.geometry_references import (
+    conflict_details,
+    conflict_message_he,
+    find_geometry_references,
+)
 
 router = APIRouter(tags=["lines"])
 
@@ -133,5 +138,12 @@ async def delete_line(
     line = await db.get(Line, line_id)
     if line is None:
         raise NotFoundError("קו לא נמצא")
+    refs = await find_geometry_references(db, "line", line_id)
+    if refs.total:
+        raise ConflictError(
+            conflict_message_he("line", refs),
+            code="geometry_in_use",
+            details=conflict_details("line", line_id, refs),
+        )
     await db.delete(line)
     await db.commit()

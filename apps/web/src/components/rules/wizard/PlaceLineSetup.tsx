@@ -11,7 +11,12 @@ export function PlaceLineSetup() {
   const cameraId = state.cameraId;
   const object = state.object;
 
-  if (!cameraId || !object) {
+  const hasObject =
+    Boolean(object) ||
+    state.objectFamilies.length > 0 ||
+    state.objectClasses.length > 0 ||
+    Boolean(state.legacy?.objectClasses?.length);
+  if (!cameraId || !hasObject) {
     return <p className="text-sm text-ink-muted">בחרו מצלמה ואובייקט לפני הגדרת הקו.</p>;
   }
 

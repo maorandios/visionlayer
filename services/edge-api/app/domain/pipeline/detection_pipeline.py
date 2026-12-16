@@ -22,6 +22,7 @@ from app.domain.rules.engine import (
     counter_key_for_rule,
     evaluate_rules,
     infer_trigger,
+    uses_per_track_cooldown,
 )
 from app.domain.rules.tracker import ZonePresenceTracker
 from app.domain.spatial import SpatialEvent
@@ -96,6 +97,55 @@ def _video_ts_for_track(
     return max(0.0, exit_at.timestamp() - base)
 
 
+def _dry_run_record(
+    match: RuleMatch,
+    payload: dict[str, Any],
+    *,
+    at: datetime,
+    object_class: str,
+    track_id: int,
+    confidence: float,
+) -> dict[str, Any]:
+    """Serializable record of a draft-test match (what the Event would have contained)."""
+    detection = payload.get("detection") or {}
+    evidence: dict[str, Any] = {
+        "rule_id": match.rule_id,
+        "event_type": match.event_type,
+        "severity": match.severity,
+        "confidence": confidence,
+        "duration_seconds": match.duration_seconds,
+        "bbox": detection.get("bbox"),
+        "frame_index": detection.get("frame_index"),
+    }
+    for key in (
+        "zone_id",
+        "line_id",
+        "direction",
+        "count",
+        "threshold",
+        "window_seconds",
+        "operator",
+        "intersection_point",
+        "prev_point",
+        "spatial_diagnostic",
+        "object_family",
+        "stabilized_class",
+        "raw_class",
+        "video_timestamp_sec",
+    ):
+        if payload.get(key) is not None:
+            evidence[key] = payload[key]
+    return {
+        "status": "confirmed",
+        "timestamp": at,
+        "object_class": object_class,
+        "track_id": track_id,
+        "spatial_event": match.spatial_event,
+        "message_he": match.message_he,
+        "evidence": evidence,
+    }
+
+
 class DetectionPipeline:
     """Consumes unified Detection payloads and persists matching Events."""
 
@@ -122,6 +172,9 @@ class DetectionPipeline:
         self._spatial_seen: set[str] = set()
         self._last_batch_spatial: list[SpatialEvent] = []
         self.last_diagnostics: dict[str, Any] = {}
+        # Presence/dwell cooldown scoped per (rule_id, track_id) so a new object
+        # can alert immediately while the previous one is still cooling down.
+        self._rule_track_cooldown: dict[tuple[str, int], datetime] = {}
 
     def clear_run_dedupe(self, analysis_run_id: str | None = None) -> None:
         if analysis_run_id is None:
@@ -142,8 +195,15 @@ class DetectionPipeline:
         finalize: bool = False,
         allow_stale_expiry: bool = True,
         emit_exit_rules: bool = False,
+        rules_override: list[RuleSnapshot] | None = None,
+        match_sink: list[dict[str, Any]] | None = None,
     ) -> list[str]:
         """Evaluate a batch of detections for one camera.
+
+        Dry-run (draft rule test): when ``match_sink`` is given the batch is evaluated
+        against ``rules_override`` ONLY (stored rules are not loaded), matches are
+        appended to the sink, and nothing is persisted: no Event rows, no
+        ``Rule.last_triggered_at`` update, no metrics ingest, no commit.
 
         ``metrics_scope`` / ``analysis_run_id`` isolate metric writes (Video Lab passes
         ``video_lab`` + the run id). ``finalize`` closes all open zone presences at the
@@ -185,18 +245,25 @@ class DetectionPipeline:
             enabled_lines = [ln for ln in lines if ln.enabled]
             line_names = {ln.id: ln.name for ln in lines}
 
-            rules_result = await session.execute(select(Rule))
-            rule_rows = list(rules_result.scalars().all())
-            last_triggered: dict[str, datetime | None] = {
-                r.id: r.last_triggered_at for r in rule_rows
-            }
-            actions_by_rule = {r.id: list(r.actions_json or []) for r in rule_rows}
-            rule_row_by_id = {r.id: r for r in rule_rows}
+            if rules_override is not None:
+                rule_rows = []
+                last_triggered: dict[str, datetime | None] = {
+                    s.id: s.last_triggered_at for s in rules_override
+                }
+                actions_by_rule = {s.id: list(s.actions or []) for s in rules_override}
+                rule_row_by_id = {}
+                cond_sources = [dict(s.conditions or {}) for s in rules_override]
+            else:
+                rules_result = await session.execute(select(Rule))
+                rule_rows = list(rules_result.scalars().all())
+                last_triggered = {r.id: r.last_triggered_at for r in rule_rows}
+                actions_by_rule = {r.id: list(r.actions_json or []) for r in rule_rows}
+                rule_row_by_id = {r.id: r for r in rule_rows}
+                cond_sources = [dict(r.conditions_json or {}) for r in rule_rows]
 
             # Dwell thresholds per zone from rules (max among dwell/presence rules)
             dwell_by_zone: dict[str, float] = {}
-            for r in rule_rows:
-                cond = dict(r.conditions_json or {})
+            for cond in cond_sources:
                 trigger = infer_trigger(cond)
                 zid = cond.get("zone_id")
                 if not zid:
@@ -207,7 +274,21 @@ class DetectionPipeline:
                     # also emit dwell spatial for presence rules with duration, for diagnostics
                     pass
 
-            def _snapshots() -> list[RuleSnapshot]:
+            def _snapshots(track_id: int | None = None) -> list[RuleSnapshot]:
+                def _track_at(rule_id: str) -> datetime | None:
+                    if track_id is None:
+                        return None
+                    return self._rule_track_cooldown.get((rule_id, track_id))
+
+                if rules_override is not None:
+                    return [
+                        replace(
+                            s,
+                            last_triggered_at=last_triggered.get(s.id),
+                            track_last_triggered_at=_track_at(s.id),
+                        )
+                        for s in rules_override
+                    ]
                 return [
                     RuleSnapshot(
                         id=r.id,
@@ -217,6 +298,7 @@ class DetectionPipeline:
                         actions=actions_by_rule[r.id],
                         cooldown_seconds=int(r.cooldown_seconds or 0),
                         last_triggered_at=last_triggered.get(r.id),
+                        track_last_triggered_at=_track_at(r.id),
                     )
                     for r in rule_rows
                 ]
@@ -413,9 +495,21 @@ class DetectionPipeline:
                     "spatial_count": len(all_spatial),
                 }
 
+                # Leaving a zone clears per-track presence/dwell cooldown so a later
+                # re-entry can alert again without waiting out the previous stay.
+                if track_id_int is not None:
+                    for ev in spatial:
+                        if ev.kind != "zone_exit":
+                            continue
+                        for snap in _snapshots():
+                            if snap.conditions.get("zone_id") != ev.zone_id:
+                                continue
+                            if uses_per_track_cooldown(infer_trigger(snap.conditions)):
+                                self._rule_track_cooldown.pop((snap.id, track_id_int), None)
+
                 # Update unique counters for count_threshold rules when a relevant spatial event fires
                 threshold_fires: dict[str, dict[str, Any]] = {}
-                snaps = _snapshots()
+                snaps = _snapshots(track_id_int)
                 for rule in snaps:
                     if not rule.enabled:
                         continue
@@ -565,6 +659,24 @@ class DetectionPipeline:
                         if rule_snap is not None and rule_snap.conditions.get("running_count"):
                             payload["running_count"] = True
 
+                    if match_sink is not None:
+                        # Draft test: record only (cooldown state stays in-memory).
+                        match_sink.append(
+                            _dry_run_record(
+                                match,
+                                payload,
+                                at=at,
+                                object_class=object_class,
+                                track_id=track_id_int,
+                                confidence=confidence,
+                            )
+                        )
+                        last_triggered[match.rule_id] = at
+                        if rule_snap is not None and track_id_int is not None:
+                            if uses_per_track_cooldown(infer_trigger(rule_snap.conditions)):
+                                self._rule_track_cooldown[(match.rule_id, track_id_int)] = at
+                        continue
+
                     event = Event(
                         id=event_id,
                         camera_id=camera_id,
@@ -588,6 +700,9 @@ class DetectionPipeline:
                     if rule_row is not None:
                         rule_row.last_triggered_at = at
                     last_triggered[match.rule_id] = at
+                    if rule_snap is not None and track_id_int is not None:
+                        if uses_per_track_cooldown(infer_trigger(rule_snap.conditions)):
+                            self._rule_track_cooldown[(match.rule_id, track_id_int)] = at
                     created_ids.append(event_id)
 
             # Close stale / end-of-video presences → metrics AND zone_exit / count rules.
@@ -633,7 +748,15 @@ class DetectionPipeline:
                     if not emit_exit_rules or kind != "zone_exit":
                         continue
 
-                    snaps = _snapshots()
+                    # Clear per-track presence/dwell cooldown for this zone stay.
+                    tid_int = int(tid)
+                    for snap in _snapshots():
+                        if snap.conditions.get("zone_id") != tr.zone_id:
+                            continue
+                        if uses_per_track_cooldown(infer_trigger(snap.conditions)):
+                            self._rule_track_cooldown.pop((snap.id, tid_int), None)
+
+                    snaps = _snapshots(tid_int)
                     threshold_fires: dict[str, dict[str, Any]] = {}
                     for rule in snaps:
                         if not rule.enabled:
@@ -747,6 +870,20 @@ class DetectionPipeline:
                             if rule_snap is not None and rule_snap.conditions.get("running_count"):
                                 payload["running_count"] = True
 
+                        if match_sink is not None:
+                            match_sink.append(
+                                _dry_run_record(
+                                    match,
+                                    payload,
+                                    at=exit_at,
+                                    object_class=cls,
+                                    track_id=int(tid),
+                                    confidence=0.0,
+                                )
+                            )
+                            last_triggered[match.rule_id] = exit_at
+                            continue
+
                         event = Event(
                             id=event_id,
                             camera_id=camera_id,
@@ -776,17 +913,20 @@ class DetectionPipeline:
                     if analysis_run_id:
                         self.clear_run_dedupe(analysis_run_id)
 
-            try:
-                await self.metrics.ingest(
-                    session,
-                    spatial_events=all_spatial,
-                    observations=observations,
-                    ctx=metrics_ctx,
-                )
-            except Exception:  # metrics must never break event creation
-                logger.exception("metrics_ingest_failed camera=%s scope=%s", camera_id, metrics_scope)
+            if match_sink is None:
+                try:
+                    await self.metrics.ingest(
+                        session,
+                        spatial_events=all_spatial,
+                        observations=observations,
+                        ctx=metrics_ctx,
+                    )
+                except Exception:  # metrics must never break event creation
+                    logger.exception(
+                        "metrics_ingest_failed camera=%s scope=%s", camera_id, metrics_scope
+                    )
 
-            await session.commit()
+                await session.commit()
             self._last_batch_spatial = list(all_spatial)
             if created_ids:
                 logger.info(
@@ -882,11 +1022,17 @@ class DetectionPipeline:
                     else set()
                 )
                 for tid, cls, tr in closed_preview:
+                    tid_int = int(tid)
+                    for r in snaps:
+                        if r.conditions.get("zone_id") == tr.zone_id and uses_per_track_cooldown(
+                            infer_trigger(r.conditions)
+                        ):
+                            self._rule_track_cooldown.pop((r.id, tid_int), None)
                     exit_at = tr.entered_at + timedelta(seconds=tr.duration_seconds)
                     spat = SpatialEvent(
                         kind="zone_exit",
                         camera_id=camera_id,
-                        track_id=int(tid),
+                        track_id=tid_int,
                         object_class=cls,
                         confidence=0.0,
                         timestamp=exit_at,
@@ -897,7 +1043,7 @@ class DetectionPipeline:
                     ctx = DetectionContext(
                         camera_id=camera_id,
                         object_class=cls,
-                        track_id=int(tid),
+                        track_id=tid_int,
                         confidence=0.0,
                         timestamp=exit_at,
                         active_zone_ids=frozenset(),

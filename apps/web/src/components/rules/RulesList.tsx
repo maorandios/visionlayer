@@ -16,6 +16,7 @@ type Props = {
   onOpen: (ruleId: string) => void;
   onToggle: (ruleId: string, enabled: boolean) => void;
   onEdit: (ruleId: string) => void;
+  onDuplicate?: (ruleId: string) => void;
   onDelete: (ruleId: string) => void;
   togglingId?: string | null;
 };
@@ -31,6 +32,7 @@ export function RulesList({
   onOpen,
   onToggle,
   onEdit,
+  onDuplicate,
   onDelete,
   togglingId = null,
 }: Props) {
@@ -91,6 +93,7 @@ export function RulesList({
             onOpen={onOpen}
             onToggle={handleToggle}
             onEdit={onEdit}
+            onDuplicate={onDuplicate}
             onDelete={onDelete}
             toggling={togglingId === rule.id}
           />

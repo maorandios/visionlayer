@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -41,6 +41,9 @@ class RuleSnapshot:
     actions: list[dict[str, Any]]
     cooldown_seconds: int
     last_triggered_at: datetime | None = None
+    # Per-track stamp for presence/dwell cooldown (set by the pipeline per evaluation).
+    # Global last_triggered_at must NOT suppress a different track/object.
+    track_last_triggered_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,14 +117,12 @@ def infer_trigger(conditions: dict[str, Any]) -> str:
     return "zone_presence"
 
 
-def _cooldown_ok(rule: RuleSnapshot, now: datetime) -> bool:
-    if rule.cooldown_seconds <= 0 or rule.last_triggered_at is None:
+def _elapsed_ok(last: datetime | None, now: datetime, cooldown_seconds: int) -> bool:
+    if cooldown_seconds <= 0 or last is None:
         return True
-    last = rule.last_triggered_at
     if last.tzinfo is None:
         last = last.replace(tzinfo=UTC)
-    elapsed = (now - last).total_seconds()
-    return elapsed >= rule.cooldown_seconds
+    return (now - last).total_seconds() >= cooldown_seconds
 
 
 # One-shot spatial transitions are already unique per occurrence_id. A global
@@ -129,9 +130,26 @@ def _cooldown_ok(rule: RuleSnapshot, now: datetime) -> bool:
 # same short window (common in Video Lab clips and busy scenes).
 _COOLDOWN_EXEMPT_TRIGGERS = frozenset({"zone_enter", "zone_exit", "line_cross"})
 
+# Presence/dwell fire continuously while an object stays inside — cooldown is
+# per track so a *new* object still alerts immediately.
+_PER_TRACK_COOLDOWN_TRIGGERS = frozenset({"zone_presence", "dwell"})
+
 
 def _cooldown_applies(trigger: str) -> bool:
     return trigger not in _COOLDOWN_EXEMPT_TRIGGERS
+
+
+def uses_per_track_cooldown(trigger: str) -> bool:
+    """True when cooldown is scoped to one track (presence/dwell), not the whole rule."""
+    return trigger in _PER_TRACK_COOLDOWN_TRIGGERS
+
+
+def _cooldown_ok(rule: RuleSnapshot, ctx: DetectionContext, trigger: str) -> bool:
+    if rule.cooldown_seconds <= 0:
+        return True
+    if trigger in _PER_TRACK_COOLDOWN_TRIGGERS:
+        return _elapsed_ok(rule.track_last_triggered_at, ctx.timestamp, rule.cooldown_seconds)
+    return _elapsed_ok(rule.last_triggered_at, ctx.timestamp, rule.cooldown_seconds)
 
 
 def _zone_label(ctx: DetectionContext, zone_id: str | None) -> str:
@@ -180,7 +198,7 @@ def _base_gate(rule: RuleSnapshot, ctx: DetectionContext) -> bool:
     ):
         return False
     trigger = infer_trigger(conditions)
-    if _cooldown_applies(trigger) and not _cooldown_ok(rule, ctx.timestamp):
+    if _cooldown_applies(trigger) and not _cooldown_ok(rule, ctx, trigger):
         return False
     return True
 
@@ -355,7 +373,8 @@ _aggregation = aggregation_from_conditions
 def counter_key_for_rule(rule: RuleSnapshot, ctx: DetectionContext) -> str:
     c = rule.conditions
     classes = [str(x).strip().lower() for x in (c.get("object_classes") or []) if str(x).strip()]
-    families = c.get("object_families") or []
+    # Families only apply when no detailed classes are listed (see expand_object_filter).
+    families = [] if classes else (c.get("object_families") or [])
     # Multi-class / family rules share one bucket (e.g. all vehicles), not per label.
     if len(classes) > 1 or families:
         class_token = family_of(ctx.stabilized_class or ctx.object_class) or "MULTI"
@@ -430,9 +449,20 @@ def _match_count_threshold(rule: RuleSnapshot, ctx: DetectionContext) -> RuleMat
     )
 
 
-def evaluate_rule(rule: RuleSnapshot, ctx: DetectionContext) -> RuleMatch | None:
-    if not _base_gate(rule, ctx):
-        return None
+ALLOWED_SEVERITIES = frozenset({"info", "warning", "critical"})
+
+
+def severity_from_conditions(conditions: dict[str, Any]) -> str:
+    """Rule severity from ``conditions.severity`` (info|warning|critical), default warning."""
+    raw = conditions.get("severity")
+    if isinstance(raw, str):
+        value = raw.strip().lower()
+        if value in ALLOWED_SEVERITIES:
+            return value
+    return "warning"
+
+
+def _evaluate_trigger(rule: RuleSnapshot, ctx: DetectionContext) -> RuleMatch | None:
     trigger = infer_trigger(rule.conditions)
     if trigger == "zone_enter":
         return _match_zone_enter(rule, ctx)
@@ -446,6 +476,16 @@ def evaluate_rule(rule: RuleSnapshot, ctx: DetectionContext) -> RuleMatch | None
         return _match_count_threshold(rule, ctx)
     # zone_presence / default legacy
     return _match_zone_presence(rule, ctx)
+
+
+def evaluate_rule(rule: RuleSnapshot, ctx: DetectionContext) -> RuleMatch | None:
+    if not _base_gate(rule, ctx):
+        return None
+    match = _evaluate_trigger(rule, ctx)
+    if match is None:
+        return None
+    # Severity comes from conditions only; scenario_id/scenario_options never affect matching.
+    return replace(match, severity=severity_from_conditions(rule.conditions))
 
 
 def evaluate_rules(rules: list[RuleSnapshot], ctx: DetectionContext) -> list[RuleMatch]:

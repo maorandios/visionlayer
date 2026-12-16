@@ -11,7 +11,8 @@ import { StepPlace } from "@/components/rules/wizard/StepPlace";
 import { StepReview, SuccessScreen } from "@/components/rules/wizard/StepReview";
 import { StepAction, StepCamera, StepCountMode, StepObject } from "@/components/rules/wizard/steps-choose";
 import { StepConditions, StepDetails } from "@/components/rules/wizard/steps-details";
-import { WizardContext, type WizardContextValue } from "@/components/rules/wizard/wizard-context";
+import { StepScenario, StepSecurityObject } from "@/components/rules/wizard/steps-security";
+import { WizardContext, useWizard, type WizardContextValue } from "@/components/rules/wizard/wizard-context";
 import { api } from "@/lib/api";
 import { defaultDirectionLabel, describeRule, whenWithCamera, type RuleNames } from "@/lib/rule-describe";
 import { objectForClasses } from "@/lib/rule-wizard/config";
@@ -26,6 +27,7 @@ import {
   suggestRuleName,
   wizardToRule,
 } from "@/lib/rule-wizard/convert";
+import { SCENARIO_BY_ID } from "@/lib/rule-wizard/scenarios";
 import { STEP_GROUPS, STEP_GROUP_OF, computeSteps, firstIncompleteStep, stepError } from "@/lib/rule-wizard/steps";
 import { DEFAULT_WIZARD_STATE, type RuleWizardState, type StepGroup, type StepId } from "@/lib/rule-wizard/types";
 import type { Camera, Line, Rule, Zone } from "@/lib/types";
@@ -60,9 +62,18 @@ export type RuleWizardProps = {
   onSaved?: () => void;
 };
 
+function StepObjectRouter() {
+  const { state } = useWizard();
+  if (state.scenarioId || (!state.action && !state.legacy?.legacyAction)) {
+    return <StepSecurityObject />;
+  }
+  return <StepObject />;
+}
+
 const STEP_COMPONENT: Record<Exclude<StepId, "review">, () => React.JSX.Element> = {
   camera: StepCamera,
-  object: StepObject,
+  scenario: StepScenario,
+  object: StepObjectRouter,
   action: StepAction,
   count_mode: StepCountMode,
   place: StepPlace,
@@ -122,15 +133,23 @@ export function RuleWizard({
         setRules(ruleList);
         if (rule) {
           const w = ruleToWizard(rule, { zones: allZones });
-          setState(w);
+          setState({ ...w, cameraLocked: true });
           // Editing opens on the summary.
           setStepIndex(Math.max(0, computeSteps(w).length - 1));
         } else {
           const presetObject = presetObjectClass ? objectForClasses([presetObjectClass]) : null;
           const cameraId = presetCameraId && cams.some((c) => c.id === presetCameraId) ? presetCameraId : null;
-          const initial = { ...DEFAULT_WIZARD_STATE, cameraId, object: presetObject };
+          // Production create requires camera context (locked). Setup / Lab always pass presetCameraId.
+          const initial: RuleWizardState = {
+            ...DEFAULT_WIZARD_STATE,
+            cameraId,
+            cameraLocked: Boolean(cameraId),
+            object: presetObject === "person" || presetObject === "vehicle" ? presetObject : null,
+            objectFamilies:
+              presetObject === "vehicle" ? ["VEHICLE"] : presetObject === "person" ? ["PERSON"] : ["PERSON"],
+            objectMode: "family",
+          };
           setState(initial);
-          // Camera-scoped create skips camera step via computeSteps (no cameraId → camera first).
           setStepIndex(0);
         }
         setLoading(false);
@@ -241,8 +260,30 @@ export function RuleWizard({
     }
     router.push(exitHref);
   }
+  async function cleanupSessionGeometry() {
+    if (!token) return;
+    const savedZone = state.zoneId;
+    const savedLine = state.lineId;
+    for (const zid of state.sessionCreatedZoneIds) {
+      if (zid === savedZone) continue;
+      try {
+        await api.zones.delete(token, zid);
+      } catch {
+        /* referenced or already gone */
+      }
+    }
+    for (const lid of state.sessionCreatedLineIds) {
+      if (lid === savedLine) continue;
+      try {
+        await api.lines.delete(token, lid);
+      } catch {
+        /* referenced or already gone */
+      }
+    }
+  }
+
   function requestExit() {
-    if (state.action && !saved) setConfirmExit(true);
+    if ((state.scenarioId || state.action) && !saved) setConfirmExit(true);
     else exit();
   }
 
@@ -261,8 +302,14 @@ export function RuleWizard({
     try {
       let working = state;
       let effectiveNames = names;
-      // Detected + no zone → resolve/create full-frame zone. Detected + zone → keep selected zone.
-      if (state.action === "detected" && state.cameraId && !state.zoneId) {
+      const needsFullFrame =
+        (state.action === "detected" && state.cameraId && !state.zoneId) ||
+        (state.scenarioId &&
+          SCENARIO_BY_ID[state.scenarioId].geometry === "zone_or_full_frame" &&
+          state.useFullFrame &&
+          state.cameraId &&
+          !state.zoneId);
+      if (needsFullFrame && state.cameraId) {
         let ff = findFullFrameZone(zones, state.cameraId);
         if (!ff) {
           ff = await api.zones.create(token, state.cameraId, {
@@ -274,11 +321,10 @@ export function RuleWizard({
           setZones((prev) => (prev.some((x) => x.id === ff!.id) ? prev : [...prev, ff as Zone]));
         }
         const ffId = ff.id;
-        working = { ...state, zoneId: ffId };
+        working = { ...state, zoneId: ffId, useFullFrame: true };
         effectiveNames = { ...names, isFullFrameZone: (id) => id === ffId || Boolean(names.isFullFrameZone?.(id)) };
       }
       const name = working.name.trim() || suggestRuleName(working, effectiveNames) || "חוק חדש";
-      // New Rules never expose notification; preserve legacy notify only when already set on the Rule.
       const payload = wizardToRule(
         { ...working, outcome: { createEvent: true, notify: mode === "edit" ? working.outcome.notify : false } },
         { name },
@@ -291,7 +337,12 @@ export function RuleWizard({
       }
       const rule = mode === "edit" && ruleId ? await api.rules.update(token, ruleId, body) : await api.rules.create(token, body);
       await refreshCatalog();
-      setState({ ...working, name });
+      setState({
+        ...working,
+        name,
+        sessionCreatedZoneIds: [],
+        sessionCreatedLineIds: [],
+      });
       const d = describeRule(rule, effectiveNames);
       setSaved({
         sentence: `${whenWithCamera(d)}${d.schedule ? ` (${d.schedule})` : ""}`,
@@ -308,7 +359,11 @@ export function RuleWizard({
     setSaved(null);
     setSaveErrors([]);
     setError(null);
-    setState({ ...DEFAULT_WIZARD_STATE, cameraId: state.cameraId });
+    setState({
+      ...DEFAULT_WIZARD_STATE,
+      cameraId: state.cameraId,
+      cameraLocked: Boolean(state.cameraId),
+    });
     setStepIndex(0);
   }
 
@@ -320,8 +375,17 @@ export function RuleWizard({
       <ErrorBlock message="כדי ליצור חוק צריך קודם להוסיף מצלמה." onRetry={() => router.push("/cameras/new")} />
     );
   }
+  if (mode === "create" && !state.cameraId) {
+    return (
+      <ErrorBlock
+        message="יצירת חוק מתבצעת מתוך דף מצלמה. בחרו מצלמה והמשיכו לטאב חוקים."
+        onRetry={() => router.push("/")}
+      />
+    );
+  }
 
-  const title = mode === "edit" ? "עריכת חוק" : "חוק חדש";
+  const title = mode === "edit" ? "עריכת חוק" : "חוק אבטחה חדש";
+  const cameraLabel = state.cameraId ? names.cameraName(state.cameraId) : null;
   const isReview = step === "review";
   const StepBody = isReview ? null : STEP_COMPONENT[step as Exclude<StepId, "review">];
   const previewAvailable = previewRule(state) != null;
@@ -345,7 +409,14 @@ export function RuleWizard({
             >
               <X className="h-5 w-5" strokeWidth={1.75} aria-hidden />
             </button>
-            <h1 className="text-base font-semibold text-ink">{title}</h1>
+            <div className="min-w-0 flex-1">
+              <h1 className="text-base font-semibold text-ink">{title}</h1>
+              {cameraLabel ? (
+                <p className="truncate text-xs text-ink-muted" data-testid="wizard-camera-context">
+                  מצלמה: {cameraLabel}
+                </p>
+              ) : null}
+            </div>
             {!saved && !embedded ? (
               <ol className="ms-auto hidden items-center gap-1 md:flex" aria-label="התקדמות">
                 {visibleGroups.map((g, i) => {
@@ -439,7 +510,7 @@ export function RuleWizard({
               </Button>
               {isReview ? (
                 <Button onClick={() => void save()} disabled={saving} data-testid="wizard-save">
-                  {saving ? "שומר…" : mode === "edit" ? "שמור שינויים" : "צור חוק"}
+                  {saving ? "שומר…" : mode === "edit" ? "שמור שינויים" : "שמור והפעל"}
                 </Button>
               ) : (
                 <Button onClick={goNext} data-testid="wizard-next">
@@ -458,7 +529,7 @@ export function RuleWizard({
         confirmLabel="צא"
         onConfirm={() => {
           setConfirmExit(false);
-          exit();
+          void cleanupSessionGeometry().finally(() => exit());
         }}
         onCancel={() => setConfirmExit(false)}
       />

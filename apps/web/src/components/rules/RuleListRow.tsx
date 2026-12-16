@@ -10,6 +10,7 @@ import {
   ruleObjectLine,
   type RuleNames,
 } from "@/lib/rule-describe";
+import { scenarioLabelHe } from "@/lib/rule-wizard/scenarios";
 import type { Rule } from "@/lib/types";
 
 type Props = {
@@ -20,6 +21,7 @@ type Props = {
   onOpen: (ruleId: string) => void;
   onToggle: (ruleId: string, enabled: boolean) => void;
   onEdit: (ruleId: string) => void;
+  onDuplicate?: (ruleId: string) => void;
   onDelete: (ruleId: string) => void;
   toggling?: boolean;
 };
@@ -35,12 +37,16 @@ function RuleListRowInner({
   onOpen,
   onToggle,
   onEdit,
+  onDuplicate,
   onDelete,
   toggling = false,
 }: Props) {
   const Icon = ruleBehaviorIcon(rule);
   const title = ruleDisplayName(rule, names);
   const objectLine = ruleObjectLine(rule);
+  const scenario = scenarioLabelHe(rule.conditions.scenario_id);
+  const severity = rule.conditions.severity;
+  const schedule = rule.conditions.schedule;
   const toggleId = useId();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -105,6 +111,19 @@ function RuleListRowInner({
               <span className="text-ink-faint">{t("ruleObjectLabel")}: </span>
               {objectLine}
             </span>
+            {scenario ? (
+              <span className="block truncate text-[11px] leading-snug text-accent" data-testid="rule-row-scenario">
+                {scenario}
+              </span>
+            ) : null}
+            <span className="block truncate text-[10px] leading-snug text-ink-faint" data-testid="rule-row-meta">
+              {[
+                severity === "critical" ? "קריטי" : severity === "info" ? "מידע" : null,
+                schedule ? `${schedule.from}–${schedule.to}` : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
           </span>
         </button>
 
@@ -159,6 +178,20 @@ function RuleListRowInner({
                 >
                   {t("edit")}
                 </button>
+                {onDuplicate ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="block w-full px-3 py-2 text-start text-sm text-ink hover:bg-white/5"
+                    data-testid="rule-row-duplicate"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onDuplicate(ruleId);
+                    }}
+                  >
+                    {t("duplicate")}
+                  </button>
+                ) : null}
                 <div className="my-1 border-t border-white/[0.06]" aria-hidden />
                 <button
                   type="button"
@@ -191,6 +224,7 @@ export const RuleListRow = memo(RuleListRowInner, (prev, next) => {
     prev.onOpen === next.onOpen &&
     prev.onToggle === next.onToggle &&
     prev.onEdit === next.onEdit &&
+    prev.onDuplicate === next.onDuplicate &&
     prev.onDelete === next.onDelete
   );
 });

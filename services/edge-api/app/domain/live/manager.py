@@ -33,6 +33,7 @@ from app.api.event_serializers import event_to_payload
 from app.domain.live import vision_gateway as vg
 from app.domain.live.camera_config import CameraConnection, connection_for, effective_detection_fps
 from app.domain.media.paths import event_media_root, relative_media_path, snapshot_file
+from app.domain.rules.rule_test import RuleTestSession
 
 logger = logging.getLogger("app.live")
 
@@ -387,6 +388,55 @@ class LiveCameraManager:
         self._lock = asyncio.Lock()
         self._status_tasks: set[asyncio.Task] = set()
         self._last_status: dict[str, str] = {}
+        # Draft rule tests (Phase 3.3.5C): isolated, in-memory, never persisted.
+        self._rule_tests: dict[str, RuleTestSession] = {}
+
+    # ------------------------------------------------------------------ draft rule tests
+    def start_rule_test(
+        self,
+        camera_id: str,
+        *,
+        conditions: dict[str, Any],
+        cooldown_seconds: int = 0,
+        max_duration_seconds: int | float | None = None,
+    ) -> RuleTestSession:
+        """Start (or replace) the draft test for a camera. One active test per camera."""
+        self.stop_rule_test(camera_id)
+        session = RuleTestSession(
+            camera_id=camera_id,
+            session_factory=self.session_factory,
+            conditions=conditions,
+            cooldown_seconds=cooldown_seconds,
+            max_duration_seconds=max_duration_seconds,
+        )
+        self._rule_tests[camera_id] = session
+        return session
+
+    def stop_rule_test(self, camera_id: str) -> dict[str, Any] | None:
+        """Stop + release the camera's test; returns its final status (None if none existed)."""
+        session = self._rule_tests.pop(camera_id, None)
+        if session is None:
+            return None
+        final = session.status()
+        session.stop()
+        final["active"] = False
+        return final
+
+    def get_rule_test_status(self, camera_id: str) -> dict[str, Any] | None:
+        """Status of the camera's test; expired sessions auto-stop but stay readable until stopped."""
+        session = self._rule_tests.get(camera_id)
+        if session is None:
+            return None
+        return session.status()
+
+    async def _feed_rule_test(self, camera_id: str, detections: list[dict[str, Any]]) -> None:
+        session = self._rule_tests.get(camera_id)
+        if session is None:
+            return
+        try:
+            await session.evaluate_batch(detections)
+        except Exception:  # a draft test must never affect the production path
+            logger.exception("rule_test_failed camera=%s", camera_id)
 
     # ------------------------------------------------------------------ queries
     def get(self, camera_id: str) -> LiveCameraWorker | None:
@@ -422,6 +472,7 @@ class LiveCameraManager:
             return await self._stop_locked(camera_id)
 
     async def _stop_locked(self, camera_id: str) -> bool:
+        self.stop_rule_test(camera_id)
         worker = self._workers.pop(camera_id, None)
         self._fingerprints.pop(camera_id, None)
         if worker is None:
@@ -524,6 +575,8 @@ class LiveCameraManager:
             allow_stale_expiry=True,
             emit_exit_rules=False,
         )
+        # Draft rule test: same detections, no extra inference, fully isolated state.
+        await self._feed_rule_test(worker.camera_id, res.detections)
         try:
             worker._last_spatial_diag = self._build_spatial_diag(worker, frame, res)
         except Exception:

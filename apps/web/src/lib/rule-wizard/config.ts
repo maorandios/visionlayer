@@ -200,9 +200,9 @@ export function pluralGenderForClasses(classes: string[]): Gender {
   return id ? OBJECT_BY_ID[id].pluralGender : "m";
 }
 
-export const OBJECT_BY_ID: Record<WizardObjectId, ObjectDef> = Object.fromEntries(
+export const OBJECT_BY_ID: Record<Exclude<WizardObjectId, "both">, ObjectDef> = Object.fromEntries(
   OBJECTS.map((o) => [o.id, o]),
-) as Record<WizardObjectId, ObjectDef>;
+) as Record<Exclude<WizardObjectId, "both">, ObjectDef>;
 
 /** Find the wizard object whose class set equals the given classes (order-insensitive). */
 export function objectForClasses(classes: string[]): WizardObjectId | null {
@@ -212,6 +212,10 @@ export function objectForClasses(classes: string[]): WizardObjectId | null {
   }
   return null;
 }
+
+export const DETAILED_OBJECT_CHOICES: ObjectDef[] = OBJECTS.filter((o) =>
+  (["person", "car", "truck", "bus", "motorcycle", "bicycle"] as string[]).includes(o.id),
+);
 
 const VEHICLE_CLASS_SET = new Set<string>(VEHICLE_CLASSES_SSOT);
 
@@ -250,6 +254,9 @@ export function isObjectSupported(
   objectId: WizardObjectId,
   caps: VisionCapabilities = CURRENT_CAPABILITIES,
 ): boolean {
+  if (objectId === "both") {
+    return ["person", ...VEHICLE_CLASSES].every((c) => caps.detectionClasses.includes(c));
+  }
   return OBJECT_BY_ID[objectId].classes.every((c) => caps.detectionClasses.includes(c));
 }
 

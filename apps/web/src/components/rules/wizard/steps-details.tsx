@@ -4,9 +4,11 @@ import { CalendarClock, ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { Input } from "@/components/ui/Input";
 import { ChoiceCard, ChoicePill } from "@/components/rules/wizard/ChoiceCard";
+import { SEVERITY_CHOICES } from "@/components/rules/wizard/steps-security";
 import { StepTitle, useWizard } from "@/components/rules/wizard/wizard-context";
 import { durationShort } from "@/lib/rule-wizard/convert";
 import { DURATION_CHOICES, THRESHOLD_CHOICES, WEEKDAYS, WINDOW_CHOICES, OBJECT_BY_ID } from "@/lib/rule-wizard/config";
+import { cooldownAppliesToState } from "@/lib/rule-wizard/steps";
 // ---------------------------------------------------------------------------
 // Details: duration / direction / count
 // ---------------------------------------------------------------------------
@@ -14,16 +16,19 @@ import { DURATION_CHOICES, THRESHOLD_CHOICES, WEEKDAYS, WINDOW_CHOICES, OBJECT_B
 export function StepDetails() {
   const { state } = useWizard();
   const blocks: React.ReactNode[] = [];
-  if (state.action === "dwell") blocks.push(<DurationBlock key="duration" />);
+  const needsDuration =
+    state.action === "dwell" ||
+    state.scenarioId === "extended_presence" ||
+    state.scenarioId === "vehicle_passage_dwell"; // legacy id — still dwell
+  if (needsDuration) blocks.push(<DurationBlock key="duration" />);
   if (state.action === "count") blocks.push(<CountBlock key="count" />);
   if (state.legacy?.presenceDurationSeconds) blocks.push(<LegacyPresenceNote key="legacy" />);
 
-  const title =
-    state.action === "dwell"
-      ? "כמה זמן צריך להישאר?"
-      : state.action === "count"
-        ? "ספירה"
-        : "פרטים";
+  const title = needsDuration
+    ? "כמה זמן צריך להישאר?"
+    : state.action === "count"
+      ? "ספירה"
+      : "פרטים";
 
   return (
     <div className="space-y-6">
@@ -37,6 +42,12 @@ function DurationBlock() {
   const { state, update } = useWizard();
   const isPreset = DURATION_CHOICES.some((d) => d.seconds === state.durationSeconds);
   const [custom, setCustom] = useState(!isPreset);
+  const objectLabel =
+    state.object && state.object !== "both" && OBJECT_BY_ID[state.object]
+      ? OBJECT_BY_ID[state.object].label
+      : state.objectFamilies.includes("VEHICLE") && !state.objectFamilies.includes("PERSON")
+        ? "כלי רכב"
+        : "האובייקט";
   return (
     <section className="space-y-3" data-testid="wizard-duration">
       <div className="flex flex-wrap gap-2">
@@ -67,15 +78,23 @@ function DurationBlock() {
         </div>
       ) : null}
       <p className="text-sm text-ink-muted">
-        {`החוק יפעל כש${state.object ? OBJECT_BY_ID[state.object].label : "האובייקט"} נשאר באזור יותר מ־${durationShort(state.durationSeconds || 0)}.`}
+        {`החוק יפעל כש${objectLabel} נשאר באזור יותר מ־${durationShort(state.durationSeconds || 0)}.`}
       </p>
+      {state.scenarioId === "extended_presence" || state.scenarioId === "vehicle_passage_dwell" ? (
+        <p className="text-xs text-ink-muted">
+          מודד שהייה באזור בלבד — אינו מזהה חסימה פיזית או רכב שנעצר במכוון. לבחירת רכב בלבד השתמשו בשלב האובייקט.
+        </p>
+      ) : null}
     </section>
   );
 }
 
 function CountBlock() {
   const { state, update } = useWizard();
-  const plural = state.object ? OBJECT_BY_ID[state.object].plural : "אובייקטים";
+  const plural =
+    state.object && state.object !== "both" && OBJECT_BY_ID[state.object]
+      ? OBJECT_BY_ID[state.object].plural
+      : "אובייקטים";
   const thresholdPreset = THRESHOLD_CHOICES.includes(state.countThreshold);
   const [customThreshold, setCustomThreshold] = useState(!thresholdPreset);
   const windowPreset = WINDOW_CHOICES.some((w) => w.seconds === state.countWindowSeconds);
@@ -188,9 +207,14 @@ export function StepConditions() {
   const custom = state.schedule.mode === "custom";
   const [open, setOpen] = useState(custom);
   const sched = state.schedule;
+  const afterHours = state.scenarioId === "after_hours_activity";
+  const showCooldown = cooldownAppliesToState(state);
 
   const setCustom = (patch: Partial<{ from: string; to: string; days: number[] | null }>) => {
-    const base = sched.mode === "custom" ? sched : { mode: "custom" as const, from: "08:00", to: "18:00", days: null };
+    const base =
+      sched.mode === "custom"
+        ? sched
+        : { mode: "custom" as const, from: afterHours ? "22:00" : "08:00", to: afterHours ? "06:00" : "18:00", days: null };
     update({ schedule: { ...base, ...patch, mode: "custom" } });
   };
 
@@ -198,23 +222,38 @@ export function StepConditions() {
 
   return (
     <div className="space-y-4">
-      <StepTitle title="מתי החוק פעיל?" />
+      <StepTitle
+        title={afterHours ? "מתי ההתראה פעילה?" : "מתי החוק פעיל?"}
+        hint={
+          afterHours
+            ? "הגדירו את חלון השעות שבהן נוכחות תיצור התראה (כולל חציית חצות)."
+            : undefined
+        }
+      />
+      {afterHours ? (
+        <p className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-ink-muted" data-testid="wizard-after-hours-hint">
+          השעות למטה הן שעות <span className="font-medium text-ink">פעילות ההתראה</span> — לא שעות הפעילות העסקית.
+          לדוגמה 22:00–06:00 = התראה בלילה.
+        </p>
+      ) : null}
       <div className="grid gap-2 sm:grid-cols-2" data-testid="wizard-step-when">
+        {!afterHours ? (
+          <ChoiceCard
+            icon={CalendarClock}
+            title="כל הזמן"
+            description="החוק פעיל 24/7."
+            selected={!custom}
+            onClick={() => {
+              update({ schedule: { mode: "always" } });
+              setOpen(false);
+            }}
+            testId="wizard-schedule-always"
+          />
+        ) : null}
         <ChoiceCard
           icon={CalendarClock}
-          title="כל הזמן"
-          description="החוק פעיל 24/7."
-          selected={!custom}
-          onClick={() => {
-            update({ schedule: { mode: "always" } });
-            setOpen(false);
-          }}
-          testId="wizard-schedule-always"
-        />
-        <ChoiceCard
-          icon={CalendarClock}
-          title="בשעות מוגדרות"
-          description="למשל בלילה או מחוץ לשעות הפעילות."
+          title={afterHours ? "שעות פעילות התראה" : "בשעות מוגדרות"}
+          description={afterHours ? "חובה להגדיר חלון שעות." : "למשל בלילה או מחוץ לשעות הפעילות."}
           selected={custom}
           onClick={() => {
             if (!custom) setCustom({});
@@ -278,6 +317,45 @@ export function StepConditions() {
           ) : null}
         </div>
       ) : null}
+
+      <section className="space-y-2" data-testid="wizard-severity">
+        <h3 className="text-sm font-medium text-ink">חומרת האירוע</h3>
+        <div className="flex flex-wrap gap-2">
+          {SEVERITY_CHOICES.map((s) => (
+            <ChoicePill
+              key={s.id}
+              label={`${s.label} · ${s.hint}`}
+              selected={state.severity === s.id}
+              onClick={() => update({ severity: s.id })}
+            />
+          ))}
+        </div>
+      </section>
+
+      {showCooldown ? (
+        <section className="space-y-2" data-testid="wizard-cooldown">
+          <h3 className="text-sm font-medium text-ink">המתנה על אותו אובייקט</h3>
+          <p className="text-xs text-ink-muted">
+            מונע התראות חוזרות כל עוד <span className="text-ink">אותו אובייקט</span> נשאר באזור.
+            אובייקט חדש אחר (למשל רכב אחרי אדם) יתריע מיד — גם בתוך חלון ההמתנה.
+          </p>
+          <div className="flex items-center gap-2">
+            <Input
+              type="number"
+              min={0}
+              inputMode="numeric"
+              className="w-28"
+              value={state.cooldownSeconds}
+              onChange={(e) => update({ cooldownSeconds: Math.max(0, Number(e.target.value) || 0) })}
+            />
+            <span className="text-sm text-ink-muted">שניות</span>
+          </div>
+        </section>
+      ) : (
+        <p className="text-xs text-ink-muted" data-testid="wizard-cooldown-exempt">
+          לתרחיש זה אין המתנה בין התראות — כל כניסה/חצייה מאושרת של אובייקט נרשמת בנפרד.
+        </p>
+      )}
     </div>
   );
 }

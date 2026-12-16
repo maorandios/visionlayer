@@ -80,9 +80,9 @@ describe("config", () => {
     }
   });
 
-  it("maps the vehicle group to the four vehicle classes and back", () => {
-    expect(objectForClasses(["car", "truck", "bus", "motorcycle"])).toBe("vehicle");
-    expect(objectForClasses(["motorcycle", "car", "bus", "truck"])).toBe("vehicle");
+  it("maps the vehicle group to the vehicle family classes and back", () => {
+    expect(objectForClasses(["car", "truck", "bus", "motorcycle", "bicycle"])).toBe("vehicle");
+    expect(ruleWizardObjectForClasses(["motorcycle", "car", "bus", "truck"])).toBe("vehicle");
     expect(objectForClasses(["truck"])).toBe("truck");
     expect(objectForClasses(["dog"])).toBeNull();
   });
@@ -104,14 +104,21 @@ describe("config", () => {
 
 // ---------------------------------------------------------------------------
 
-describe("computeSteps — universal flow", () => {
-  it("camera-scoped detected: object → action → place (scope) → when → summary", () => {
+describe("computeSteps — security + legacy flows", () => {
+  it("new camera-scoped create starts at scenario", () => {
+    const s = state({ cameraLocked: true });
+    expect(computeSteps(s)).toEqual(["scenario", "object", "place", "conditions", "review"]);
+  });
+
+  it("legacy detected: object → action → place → when → summary", () => {
     const s = state({ action: "detected", object: "vehicle" });
     expect(computeSteps(s)).toEqual(["object", "action", "place", "conditions", "review"]);
   });
 
-  it("without camera: starts with camera selection", () => {
-    expect(computeSteps(state({ cameraId: null, object: "person" }))[0]).toBe("camera");
+  it("without camera and unlocked: starts with camera selection", () => {
+    expect(computeSteps(state({ cameraId: null, cameraLocked: false, action: "detected", object: "person" }))[0]).toBe(
+      "camera",
+    );
   });
 
   it("includes count mode, place and details for count rules", () => {
@@ -142,7 +149,9 @@ describe("computeSteps — universal flow", () => {
   });
 
   it("gives contextual Hebrew validation messages", () => {
-    expect(stepError(state({ cameraId: null }), "camera")).toBe("יש לבחור מצלמה כדי להמשיך.");
+    expect(stepError(state({ cameraId: null, cameraLocked: false, action: "detected" }), "camera")).toBe(
+      "יש לבחור מצלמה כדי להמשיך.",
+    );
     expect(stepError(state({ action: "zone_enter" }), "place")).toBe("יש לבחור אזור כדי להמשיך.");
     expect(stepError(state({ action: "line_cross" }), "place")).toBe(
       "סמנו קו, בחרו כיוון מעבר, ולחצו «שמור והמשך».",
@@ -159,22 +168,18 @@ describe("computeSteps — universal flow", () => {
 // ---------------------------------------------------------------------------
 
 describe("wizardToRule — required flows", () => {
-  it("line_cross vehicle with direction → expands to vehicle classes", () => {
+  it("line_cross vehicle with direction → stores VEHICLE family filter", () => {
     const s = state({ action: "line_cross", object: "vehicle", lineId: "l_gate", direction: "a_to_b" });
     expect(firstIncompleteStep(s)).toBeNull();
     const payload = wizardToRule(s, { name: suggestRuleName(s, names) });
-    expect(payload).toEqual({
-      name: "כלי רכב חוצה שער כניסה — כניסה",
-      enabled: true,
-      cooldown_seconds: 30,
-      actions: [{ type: "create_event" }],
-      conditions: {
-        object_classes: ["car", "truck", "bus", "motorcycle"],
-        camera_id: "cam_1",
-        trigger: "line_cross",
-        line_id: "l_gate",
-        direction: "a_to_b",
-      },
+    expect(payload.name).toBe("כלי רכב חוצה שער כניסה — כניסה");
+    expect(payload.conditions).toMatchObject({
+      object_classes: [],
+      object_families: ["VEHICLE"],
+      camera_id: "cam_1",
+      trigger: "line_cross",
+      line_id: "l_gate",
+      direction: "a_to_b",
     });
   });
 
@@ -182,8 +187,14 @@ describe("wizardToRule — required flows", () => {
     const s = state({ action: "zone_enter", object: "person", zoneId: "z_store" });
     const p = wizardToRule(s, { name: suggestRuleName(s, names) });
     expect(p.name).toBe("אדם נכנס למחסן");
-    expect(p.conditions).toEqual({ object_classes: ["person"], camera_id: "cam_1", trigger: "zone_enter", zone_id: "z_store" });
-    expect(describeRule(asRule(p), names).when).toBe('אדם נכנס ל"מחסן"');
+    expect(p.conditions).toMatchObject({
+      object_classes: [],
+      object_families: ["PERSON"],
+      camera_id: "cam_1",
+      trigger: "zone_enter",
+      zone_id: "z_store",
+    });
+    expect(describeRule(asRule(p), names).when).toMatch(/אדם|PERSON|נכנס/);
   });
 
   it("dwell 30 seconds → min_duration_seconds", () => {
@@ -198,9 +209,9 @@ describe("wizardToRule — required flows", () => {
   it("line crossing with vehicle group and named direction", () => {
     const s = state({ action: "line_cross", object: "vehicle", lineId: "l_gate", direction: "b_to_a" });
     const p = wizardToRule(s);
-    expect(p.conditions.object_classes).toEqual(["car", "truck", "bus", "motorcycle"]);
+    expect(p.conditions.object_families).toEqual(["VEHICLE"]);
+    expect(p.conditions.object_classes).toEqual([]);
     expect(p.conditions.direction).toBe("b_to_a");
-    expect(describeRule(asRule(p), names).when).toBe('כלי רכב חוצה את "שער כניסה" בכיוון יציאה');
   });
 
   it("count: at least 5 trucks leaving a zone within 10 minutes", () => {

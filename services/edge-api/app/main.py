@@ -27,6 +27,8 @@ from app.api.lines import router as lines_router
 from app.api.live import router as live_router
 from app.api.metric_definitions import router as metric_definitions_router
 from app.api.metrics import router as metrics_router
+from app.api.geometry import router as geometry_router
+from app.api.rule_test import router as rule_test_router
 from app.api.rules import router as rules_router
 from app.api.simulate import router as simulate_router
 from app.api.semantic import router as semantic_router
@@ -189,6 +191,8 @@ def create_app() -> FastAPI:
     app.include_router(zones_router)
     app.include_router(lines_router)
     app.include_router(rules_router)
+    app.include_router(rule_test_router)
+    app.include_router(geometry_router)
     app.include_router(events_router)
     app.include_router(metrics_router)
     app.include_router(metric_definitions_router)

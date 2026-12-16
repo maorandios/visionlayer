@@ -95,12 +95,12 @@ export default function RulesPage() {
     <div className="space-y-4">
       <PageHeader
         title={t("rulesTitle")}
-        subtitle={t("rulesSubtitle")}
+        subtitle="ניהול והפעלה של חוקי אבטחה. יצירת חוק חדש מתבצעת מתוך דף המצלמה."
         actions={
-          <Link href="/rules/new">
+          <Link href="/">
             <Button>
               <Plus className="h-4 w-4" strokeWidth={2} aria-hidden />
-              {t("addRule")}
+              בחרו מצלמה ליצירת חוק
             </Button>
           </Link>
         }
@@ -150,10 +150,10 @@ export default function RulesPage() {
       {rules.length === 0 ? (
         <EmptyBlock
           message={t("emptyRules")}
-          hint={t("rulesSubtitle")}
+          hint="פתחו מצלמה ← טאב חוקים ← חוק חדש."
           action={
-            <Link href="/rules/new">
-              <Button>{t("addRule")}</Button>
+            <Link href="/">
+              <Button>מעבר למצלמות</Button>
             </Link>
           }
         />

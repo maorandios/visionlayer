@@ -124,10 +124,21 @@ def test_rule_rejects_disabled_zone() -> None:
     assert evaluate_rule(_rule(), _ctx(enabled_zone_ids=frozenset())) is None
 
 
-def test_rule_respects_cooldown() -> None:
+def test_rule_respects_per_track_cooldown() -> None:
+    """Presence cooldown is per track — not a global mute of the whole rule.
+
+    The pipeline injects ``track_last_triggered_at`` only for the track being
+    evaluated; a different track gets ``None`` and must still match.
+    """
     last = _dt(22, 50)
-    rule = _rule(last_triggered_at=last, cooldown_seconds=120)
-    # 60 seconds later — still in cooldown
-    assert evaluate_rule(rule, _ctx(timestamp=_dt(22, 51))) is None
-    # 3 minutes later — ok
-    assert evaluate_rule(rule, _ctx(timestamp=_dt(22, 53))) is not None
+    # Same track still cooling down
+    same = _rule(track_last_triggered_at=last, cooldown_seconds=120)
+    assert evaluate_rule(same, _ctx(timestamp=_dt(22, 51), track_id=1)) is None
+    # 3 minutes later — ok for same track
+    assert evaluate_rule(same, _ctx(timestamp=_dt(22, 53), track_id=1)) is not None
+    # Different track: no per-track stamp → alert immediately
+    other = _rule(track_last_triggered_at=None, last_triggered_at=last, cooldown_seconds=120)
+    assert evaluate_rule(other, _ctx(timestamp=_dt(22, 51), track_id=2)) is not None
+    # Legacy global last_triggered_at alone must NOT mute presence
+    legacy_global = _rule(last_triggered_at=last, cooldown_seconds=120)
+    assert evaluate_rule(legacy_global, _ctx(timestamp=_dt(22, 51), track_id=3)) is not None

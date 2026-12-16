@@ -29,9 +29,10 @@ describe("vision capabilities", () => {
     }
   });
 
-  it("maps vehicle group to detector classes without bicycle", () => {
+  it("maps vehicle group to detector classes including bicycle (taxonomy sync)", () => {
     expect(resolveObjectClasses("vehicle")).toEqual([...VEHICLE_CLASSES]);
-    expect(VEHICLE_CLASSES).not.toContain("bicycle");
+    expect(VEHICLE_CLASSES).toContain("bicycle");
+    expect(VEHICLE_CLASSES).toEqual(["car", "truck", "bus", "motorcycle", "bicycle"]);
   });
 
   it("lists the eight V1 metric types", () => {

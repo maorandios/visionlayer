@@ -119,6 +119,8 @@ export type RuleAction = { type: "push_notification" | "create_event" };
 
 export type RuleConditions = {
   object_classes: string[];
+  /** Optional family filter (PERSON | VEHICLE). Exact classes never expand via family. */
+  object_families?: Array<"PERSON" | "VEHICLE"> | null;
   camera_id?: string | null;
   zone_id?: string | null;
   line_id?: string | null;
@@ -147,6 +149,11 @@ export type RuleConditions = {
     threshold?: number;
     count_on?: string;
   } | null;
+  /** Phase 3.3.5C security scenario metadata (additive; ignored by engine matching). */
+  scenario_id?: string | null;
+  scenario_options?: Record<string, unknown> | null;
+  /** Event severity hint stored with the rule (engine reads when present). */
+  severity?: "info" | "warning" | "critical" | string | null;
 };
 
 export type Rule = {

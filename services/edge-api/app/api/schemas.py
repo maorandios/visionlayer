@@ -161,6 +161,11 @@ class RuleConditions(BaseModel):
     aggregation: dict[str, Any] | None = None
     # Wizard "רק לספור": each matching spatial event carries cumulative unique count.
     running_count: bool | None = None
+    # Alert severity carried onto RuleMatch / Event (default "warning" when omitted).
+    severity: Literal["info", "warning", "critical"] | None = None
+    # Wizard metadata only — never affects trigger inference or matching.
+    scenario_id: str | None = Field(default=None, max_length=100)
+    scenario_options: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def require_object_filter(self) -> RuleConditions:
@@ -278,6 +283,41 @@ class RuleValidateRequest(BaseModel):
 class RuleValidateResponse(BaseModel):
     valid: bool
     errors: list[str] = Field(default_factory=list)
+
+
+# --- Draft rule test mode (isolated; never persists) ---
+
+
+class RuleTestStartRequest(BaseModel):
+    conditions: RuleConditions
+    cooldown_seconds: int = Field(default=0, ge=0)
+    max_duration_seconds: int | None = Field(default=None, ge=5, le=600)
+
+
+class RuleTestStartResponse(BaseModel):
+    session_id: str
+    expires_at: datetime
+    # False when no live worker is running for the camera (nothing will be fed to the test).
+    camera_live: bool = False
+
+
+class RuleTestMatch(BaseModel):
+    status: Literal["confirmed"] = "confirmed"
+    timestamp: datetime
+    object_class: str | None = None
+    track_id: int | None = None
+    spatial_event: str | None = None
+    message_he: str | None = None
+    evidence: dict[str, Any] = Field(default_factory=dict)
+
+
+class RuleTestStatusResponse(BaseModel):
+    active: bool
+    session_id: str | None = None
+    started_at: datetime | None = None
+    expires_at: datetime | None = None
+    matches: list[RuleTestMatch] = Field(default_factory=list)
+    match_count: int = 0
 
 
 # --- Events ---

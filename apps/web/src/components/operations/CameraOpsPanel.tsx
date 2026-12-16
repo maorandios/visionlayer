@@ -2,7 +2,7 @@
 
 import { ArrowRight, MoreVertical } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { ActivityPanel } from "@/components/operations/ActivityPanel";
 import { CameraAiTestBar } from "@/components/operations/CameraAiTestBar";
 import { EventDetailView } from "@/components/events/EventDetailView";
@@ -93,6 +93,7 @@ export function CameraOpsPanel({
   onSelectLine,
 }: Props) {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { token } = useAuth();
   const { ruleName, ruleNames, zoneName, refresh: refreshCatalog } = useCatalog();
   const { events, refresh: refreshEvents } = useEvents();
@@ -132,6 +133,17 @@ export function CameraOpsPanel({
     setView({ kind: "main" });
     setMenuOpen(false);
   }, [camera.id, tab]);
+
+  // Deep-link from /rules/new?cameraId=… → open create wizard on Rules tab.
+  useEffect(() => {
+    if (tab !== "rules") return;
+    if (searchParams.get("createRule") !== "1") return;
+    setView({ kind: "rule-create" });
+    const next = new URLSearchParams(searchParams.toString());
+    next.delete("createRule");
+    const q = next.toString();
+    router.replace(q ? `/?${q}` : "/");
+  }, [tab, searchParams, router]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -221,31 +233,55 @@ export function CameraOpsPanel({
     }
   }
 
+  async function duplicateRule(ruleId: string) {
+    if (!token) return;
+    try {
+      await api.rules.duplicate(token, ruleId);
+      showToast(t("ruleDuplicatedToast"), 2200);
+      await afterDataChange("rules");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : t("errorLoad"), 2800);
+    }
+  }
+
   async function deleteZoneGeom(zoneId: string) {
     if (!token) return;
-    await api.zones.delete(token, zoneId);
-    if (selectedZoneId === zoneId) onSelectZone?.(null);
-    showToast(t("geometryDeletedToast"), 2200);
-    await afterDataChange("rules");
+    try {
+      await api.zones.delete(token, zoneId);
+      if (selectedZoneId === zoneId) onSelectZone?.(null);
+      showToast(t("geometryDeletedToast"), 2200);
+      await afterDataChange("rules");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "לא ניתן למחוק אזור שמקושר לחוק או למדד.", 3200);
+    }
   }
 
   async function deleteLineGeom(lineId: string) {
     if (!token) return;
-    await api.lines.delete(token, lineId);
-    if (selectedLineId === lineId) onSelectLine?.(null);
-    showToast(t("geometryDeletedToast"), 2200);
-    await afterDataChange("rules");
+    try {
+      await api.lines.delete(token, lineId);
+      if (selectedLineId === lineId) onSelectLine?.(null);
+      showToast(t("geometryDeletedToast"), 2200);
+      await afterDataChange("rules");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "לא ניתן למחוק קו שמקושר לחוק או למדד.", 3200);
+    }
   }
 
   async function deleteAllGeometries() {
     if (!token) return;
-    await Promise.all([
+    const results = await Promise.allSettled([
       ...zones.map((z) => api.zones.delete(token, z.id)),
       ...lines.map((ln) => api.lines.delete(token, ln.id)),
     ]);
+    const blocked = results.filter((r) => r.status === "rejected").length;
     onSelectZone?.(null);
     onSelectLine?.(null);
-    showToast(t("geometriesClearedToast"), 2200);
+    if (blocked > 0) {
+      showToast(`חלק מהסימונים לא נמחקו כי הם מקושרים לחוקים או מדדים (${blocked}).`, 3600);
+    } else {
+      showToast(t("geometriesClearedToast"), 2200);
+    }
     await afterDataChange("rules");
   }
 
@@ -457,6 +493,7 @@ export function CameraOpsPanel({
               onOpen={(ruleId) => setView({ kind: "rule-edit", ruleId })}
               onEdit={(ruleId) => setView({ kind: "rule-edit", ruleId })}
               onToggle={(ruleId, enabled) => void toggleRuleRow(ruleId, enabled)}
+              onDuplicate={(ruleId) => void duplicateRule(ruleId)}
               onDelete={(ruleId) => {
                 const found = rules.find((r) => r.id === ruleId) ?? null;
                 setPendingDeleteRule(found);

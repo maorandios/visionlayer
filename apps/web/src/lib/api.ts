@@ -302,6 +302,40 @@ export const api = {
     },
   },
 
+  ruleTest: {
+    start(token: string, cameraId: string, body: Record<string, unknown>) {
+      return request<{ session_id: string; expires_at: string; camera_live?: boolean }>(
+        `/api/v1/cameras/${cameraId}/rule-test/start`,
+        { method: "POST", body: JSON.stringify(body) },
+        token,
+      );
+    },
+    status(token: string, cameraId: string) {
+      return request<{
+        active: boolean;
+        session_id?: string | null;
+        started_at?: string | null;
+        expires_at?: string | null;
+        matches?: Array<Record<string, unknown>>;
+        match_count?: number;
+      }>(`/api/v1/cameras/${cameraId}/rule-test/status`, {}, token);
+    },
+    stop(token: string, cameraId: string) {
+      return request<{
+        active: boolean;
+        matches?: Array<Record<string, unknown>>;
+        match_count?: number;
+      }>(`/api/v1/cameras/${cameraId}/rule-test/stop`, { method: "POST" }, token);
+    },
+  },
+
+  geometryHealth(token: string, cameraId: string) {
+    return request<{
+      orphans: Array<Record<string, unknown>>;
+      dangling_rule_refs: Array<Record<string, unknown>>;
+    }>(`/api/v1/cameras/${cameraId}/geometry-health`, {}, token);
+  },
+
   events: {
     list(token: string, params?: { camera_id?: string; state?: string; limit?: number }) {
       const q = new URLSearchParams();

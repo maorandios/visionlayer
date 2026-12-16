@@ -44,6 +44,19 @@ def expand_object_filter(
     object_classes: Sequence[str] | None = None,
     object_families: Sequence[str] | None = None,
 ) -> frozenset[str] | None:
+    """Resolve allowed detailed classes from class and/or family filters.
+
+    Deterministic precedence (Phase 3.3.5C):
+
+    - Empty / missing filters -> None (match all).
+    - If ``object_classes`` has at least one non-blank token, ONLY those classes
+      are matched (exact detailed-class filtering). ``object_families`` is
+      ignored for expansion, so ``["car"]`` + ``["VEHICLE"]`` stays car-only.
+      A family token placed inside ``object_classes`` (e.g. ``"VEHICLE"``) is an
+      explicit request and still expands to its detailed classes.
+    - Otherwise ``object_families`` expands to the family's detailed classes.
+    - Detailed classes never expand to their family implicitly.
+    """
     allowed: set[str] = set()
     for raw in object_classes or ():
         token = str(raw).strip()
@@ -54,6 +67,8 @@ def expand_object_filter(
             allowed |= set(FAMILY_TO_CLASSES[fam])
         else:
             allowed.add(token.lower())
+    if allowed:
+        return frozenset(allowed)
     for raw in object_families or ():
         fam = normalize_family_token(str(raw))
         if fam is not None:
@@ -61,7 +76,6 @@ def expand_object_filter(
     if not allowed and not (object_classes or object_families):
         return None
     return frozenset(allowed)
-
 
 def class_matches_filter(
     class_name: str,

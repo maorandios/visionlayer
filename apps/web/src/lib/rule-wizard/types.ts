@@ -1,25 +1,34 @@
 /**
- * Rule Wizard domain types.
+ * Rule Wizard domain types — Phase 3.3.5C security-scenario flow.
  *
- * The wizard never exposes the Rule Engine schema (trigger / zone_id / a_to_b / threshold …) to the
- * user. `RuleWizardState` is the user-facing model; `convert.ts` translates it to and from the
- * existing `Rule` schema, which remains the source of truth.
+ * The wizard never exposes raw engine trigger ids to the user for new rules.
+ * Legacy rules may still surface notes for unsupported fields.
  */
 
-/** What should happen (user-facing "object action"). Internal triggers are mapped in convert.ts. */
+import type { IntrusionEntryMode, SecurityScenarioId } from "@/lib/rule-wizard/scenarios";
+
+/** @deprecated Prefer SecurityScenarioId for new rules; kept for legacy convert. */
 export type WizardActionId =
-  | "detected" // זוהה במצלמה — anywhere in the field of view
-  | "zone_enter" // נכנס לאזור
-  | "zone_exit" // יצא מאזור
-  | "zone_presence" // נמצא באזור
-  | "dwell" // נשאר באזור (duration)
-  | "line_cross" // חצה קו
-  | "count"; // הכמות עברה סף
+  | "detected"
+  | "zone_enter"
+  | "zone_exit"
+  | "zone_presence"
+  | "dwell"
+  | "line_cross"
+  | "count";
 
-/** User-facing object choices. "vehicle" is a group of classes. */
-export type WizardObjectId = "person" | "vehicle" | "car" | "truck" | "motorcycle" | "bicycle" | "bus";
+export type WizardObjectId =
+  | "person"
+  | "vehicle"
+  | "both"
+  | "car"
+  | "truck"
+  | "motorcycle"
+  | "bicycle"
+  | "bus";
 
-/** For "count": when an object is counted. */
+export type ObjectSelectMode = "family" | "detailed";
+
 export type CountMode = "zone" | "zone_exit" | "line";
 
 export type WizardDirection = "any" | "a_to_b" | "b_to_a";
@@ -28,54 +37,70 @@ export type WizardSchedule =
   | { mode: "always" }
   | { mode: "custom"; from: string; to: string; days: number[] | null };
 
+export type WizardSeverity = "info" | "warning" | "critical";
+
 export type WizardOutcome = {
-  /** Always true — every rule produces an event. Kept explicit for future outcomes. */
   createEvent: true;
   /** Legacy-only; new Rules never set this from the UI. */
   notify: boolean;
 };
 
-/** Parts of an existing rule the wizard cannot edit but must preserve. */
 export type LegacyInfo = {
-  /** Human-readable notes shown on the review step. */
   notes: string[];
-  /** Raw object classes when they do not map to a wizard object (e.g. dog). */
   objectClasses: string[] | null;
-  /** Count operator other than "gte". */
   countOperator: "gte" | "gt" | "lte" | "lt" | "eq" | null;
-  /** zone_presence with a minimum duration (legacy semantics). */
   presenceDurationSeconds: number | null;
+  /** Legacy action/count flow when no scenario_id. */
+  legacyAction: WizardActionId | null;
 };
 
 export type RuleWizardState = {
   cameraId: string | null;
-  action: WizardActionId | null;
+  /** Immutable once set for production create (camera-centric). */
+  cameraLocked: boolean;
+  scenarioId: SecurityScenarioId | null;
+  entryMode: IntrusionEntryMode;
+  objectMode: ObjectSelectMode;
+  /** Family selection when objectMode=family. */
+  objectFamilies: Array<"PERSON" | "VEHICLE">;
+  /** Detailed classes when objectMode=detailed. */
+  objectClasses: string[];
+  /** Legacy single-object shortcut (edit/compat). */
   object: WizardObjectId | null;
+  /** Legacy action when editing rules without scenario. */
+  action: WizardActionId | null;
   zoneId: string | null;
   lineId: string | null;
+  /** Full-frame presence (object_presence / after_hours). */
+  useFullFrame: boolean;
   direction: WizardDirection;
-  /** dwell */
   durationSeconds: number;
-  /** count */
   countMode: CountMode | null;
   countThresholdEnabled: boolean;
   countThreshold: number;
   countWindowSeconds: number;
   schedule: WizardSchedule;
+  severity: WizardSeverity;
   outcome: WizardOutcome;
-  /** Empty string → a name is generated from the rule. */
   name: string;
   enabled: boolean;
   cooldownSeconds: number;
+  /** Geometry ids created during this wizard session (cleanup on cancel). */
+  sessionCreatedZoneIds: string[];
+  sessionCreatedLineIds: string[];
+  /** Test completed with at least one confirmed match. */
+  testVerified: boolean;
   legacy: LegacyInfo | null;
 };
 
 /**
- * Universal flow steps:
- *   [camera?] → object → action → [count_mode?] → [place?] → [details?] → conditions → review
+ * Production security flow:
+ *   scenario → object → place → conditions → review
+ * Legacy edit without scenario may still use action/count_mode/details.
  */
 export type StepId =
   | "camera"
+  | "scenario"
   | "object"
   | "action"
   | "count_mode"
@@ -84,15 +109,21 @@ export type StepId =
   | "conditions"
   | "review";
 
-/** Coarse progress groups shown to the user. */
-export type StepGroup = "camera" | "object" | "happens" | "place" | "when" | "review";
+export type StepGroup = "scenario" | "object" | "place" | "when" | "review" | "camera" | "happens";
 
 export const DEFAULT_WIZARD_STATE: RuleWizardState = {
   cameraId: null,
-  action: null,
+  cameraLocked: false,
+  scenarioId: null,
+  entryMode: "outside_to_inside",
+  objectMode: "family",
+  objectFamilies: ["PERSON"],
+  objectClasses: [],
   object: null,
+  action: null,
   zoneId: null,
   lineId: null,
+  useFullFrame: false,
   direction: "any",
   durationSeconds: 30,
   countMode: null,
@@ -100,9 +131,13 @@ export const DEFAULT_WIZARD_STATE: RuleWizardState = {
   countThreshold: 5,
   countWindowSeconds: 600,
   schedule: { mode: "always" },
+  severity: "warning",
   outcome: { createEvent: true, notify: false },
   name: "",
   enabled: true,
   cooldownSeconds: 30,
+  sessionCreatedZoneIds: [],
+  sessionCreatedLineIds: [],
+  testVerified: false,
   legacy: null,
 };

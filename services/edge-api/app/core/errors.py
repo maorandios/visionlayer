@@ -34,6 +34,17 @@ class NotFoundError(AppError):
         super().__init__(message, code=code, status_code=404)
 
 
+class ConflictError(AppError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "conflict",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, code=code, status_code=409, details=details)
+
+
 class ValidationAppError(AppError):
     def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
         super().__init__(message, code="validation_error", status_code=422, details=details)

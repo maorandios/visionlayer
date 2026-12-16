@@ -169,10 +169,21 @@ function isConsecutive(indexes: number[]): boolean {
   return true;
 }
 
+/** Resolve display classes: exact object_classes win; otherwise expand families. */
+function effectiveClasses(c: Rule["conditions"]): string[] {
+  const classes = (c.object_classes ?? []).filter(Boolean);
+  if (classes.length > 0) return classes;
+  const families = c.object_families ?? [];
+  const out: string[] = [];
+  if (families.includes("PERSON")) out.push("person");
+  if (families.includes("VEHICLE")) out.push("car", "truck", "bus", "motorcycle", "bicycle");
+  return out;
+}
+
 export function describeRule(rule: Rule, names: RuleNames = {}): RuleDescription {
   const c = rule.conditions;
   const kind = triggerKind(rule);
-  const classes = c.object_classes ?? [];
+  const classes = effectiveClasses(c);
   const obj = objectLabel(classes);
   const g = genderForClasses(classes);
   const pg = pluralGenderForClasses(classes);
@@ -287,7 +298,7 @@ export function ruleDisplayName(rule: Rule, names: RuleNames = {}): string {
 
 /** Object class label for list rows ("אדם", "כלי רכב", …). */
 export function ruleObjectLine(rule: Rule): string {
-  const classes = rule.conditions.object_classes ?? [];
+  const classes = effectiveClasses(rule.conditions);
   return triggerKind(rule) === "count" ? objectPlural(classes) : objectLabel(classes);
 }
 
@@ -313,7 +324,7 @@ export function ruleFrequencyLabel(rule: Rule): string {
 export function ruleContextLine(rule: Rule, names: RuleNames = {}): string {
   const c = rule.conditions;
   const kind = triggerKind(rule);
-  const classes = c.object_classes ?? [];
+  const classes = effectiveClasses(c);
   const bits: string[] = [];
 
   bits.push(kind === "count" ? objectPlural(classes) : objectLabel(classes));
