@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Plus } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertEvidencePanel } from "@/components/control/AlertEvidencePanel";
 import { LiveAnalyticsPanel } from "@/components/control/LiveAnalyticsPanel";
 import { ExperienceAlerts } from "@/components/experience/ExperienceAlerts";
@@ -262,11 +262,47 @@ export function ControlMonitoringWorkspace() {
     });
   };
 
-  if (loading && cameras.length === 0) return <LoadingBlock />;
-  if (error) return <ErrorBlock message={error} onRetry={loadCameras} />;
+  const alerts = (
+    <aside className="flex h-full min-h-0 w-[clamp(391px,27.6vw,460px)] shrink-0 flex-col py-3 pe-3">
+      <div className="min-h-0 flex-1 overflow-hidden rounded-[12px] bg-[#141718]/80">
+        {evidenceId ? (
+          <div className="vl-rise h-full min-h-0">
+            <AlertEvidencePanel
+              eventId={evidenceId}
+              onBack={() => setEvidenceId(null)}
+              onOpenLive={(cameraId) => {
+                userPicked.current = true;
+                setSelectedId(cameraId);
+                setMode("focus");
+                setOnlyCameraAlerts(false);
+                setEvidenceId(null);
+              }}
+            />
+          </div>
+        ) : (
+          <ExperienceAlerts
+            events={events}
+            cameraName={cameraName}
+            severity={feedSeverity}
+            onSeverity={setFeedSeverity}
+            onOpen={(id) => setEvidenceId(id)}
+            hasMore={hasMore}
+            loadingMore={loadingMore}
+            onLoadMore={() => void loadMore()}
+            focusCamera={mode === "focus" && selectedId ? { id: selectedId, name: cameraName(selectedId) } : null}
+            onlyCamera={onlyCameraAlerts}
+            onOnlyCamera={setOnlyCameraAlerts}
+          />
+        )}
+      </div>
+    </aside>
+  );
 
-  if (displayCameras.length === 0) {
-    return (
+  let stage: ReactNode;
+  if (loading && cameras.length === 0) stage = <LoadingBlock />;
+  else if (error) stage = <ErrorBlock message={error} onRetry={loadCameras} />;
+  else if (displayCameras.length === 0) {
+    stage = (
       <div className="flex h-full items-center justify-center p-6" data-testid="control-empty">
         <EmptyBlock
           message={t("opsEmptyTitle")}
@@ -282,98 +318,70 @@ export function ControlMonitoringWorkspace() {
         />
       </div>
     );
+  } else {
+    stage = (
+      <>
+        <ExperienceStage
+          cameras={orderedCameras}
+          selectedId={selectedId}
+          availability={availability}
+          geom={geom}
+          pinned={pinned}
+          mode={mode}
+          layout={layout}
+          page={safePage}
+          pageCount={pageCount}
+          liveStatus={live.status}
+          frameUrl={live.frameUrl}
+          detectionsOn={detectionsOn}
+          spatialOn={spatialOn}
+          onOpen={openCamera}
+          onBack={() => setMode("overview")}
+          onLayout={(next) => {
+            setLayout(next);
+            setPage(0);
+          }}
+          onPage={setPage}
+          onTogglePin={togglePin}
+          onToggleDetections={() => setDetectionsOn((value) => !value)}
+          onToggleSpatial={() => {
+            const next = !spatialOn;
+            setSpatialOn(next);
+            saveSpatialOverlays(next);
+          }}
+        />
+        {mode === "focus" && selectedId ? (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-[#0B0D0E] via-[#0B0D0E]/85 to-transparent px-3 pb-3 pt-12">
+            <div className="pointer-events-auto">
+              <LiveAnalyticsPanel
+                variant="experience"
+                scopedCameraId={selectedId}
+                cameraIds={[selectedId]}
+                cameraName={cameraName}
+                cameraEnabled={(id) => displayCameras.find((camera) => camera.id === id)?.enabled !== false}
+                cameraFresh={(id) => (id === selectedId ? isFreshLive(live.status, Boolean(live.frameUrl)) : false)}
+              />
+            </div>
+          </div>
+        ) : null}
+      </>
+    );
   }
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col overflow-hidden p-3" data-testid="control-workspace">
-      {ambient ? (
-        <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden data-testid="ambient-background">
-          {/* Still sampled every few seconds — not a second video decoder. */}
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={ambient} alt="" className="h-full w-full scale-110 object-cover opacity-25" style={{ filter: "blur(52px) saturate(0.12) brightness(0.55)" }} />
-          <div className="absolute inset-0 bg-[#0B0D0E]/90" />
-        </div>
-      ) : null}
-      <div className="relative flex min-h-0 min-w-0 flex-1 gap-3" dir="ltr">
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-          <ExperienceStage
-            cameras={orderedCameras}
-            selectedId={selectedId}
-            availability={availability}
-            geom={geom}
-            pinned={pinned}
-            mode={mode}
-            layout={layout}
-            page={safePage}
-            pageCount={pageCount}
-            liveStatus={live.status}
-            frameUrl={live.frameUrl}
-            detectionsOn={detectionsOn}
-            spatialOn={spatialOn}
-            onOpen={openCamera}
-            onBack={() => setMode("overview")}
-            onLayout={(next) => {
-              setLayout(next);
-              setPage(0);
-            }}
-            onPage={setPage}
-            onTogglePin={togglePin}
-            onToggleDetections={() => setDetectionsOn((value) => !value)}
-            onToggleSpatial={() => {
-              const next = !spatialOn;
-              setSpatialOn(next);
-              saveSpatialOverlays(next);
-            }}
-          />
-          {mode === "focus" && selectedId ? (
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-[#0B0D0E] via-[#0B0D0E]/85 to-transparent px-3 pb-3 pt-12">
-              <div className="pointer-events-auto">
-                <LiveAnalyticsPanel
-                  variant="experience"
-                  scopedCameraId={selectedId}
-                  cameraIds={[selectedId]}
-                  cameraName={cameraName}
-                  cameraEnabled={(id) => displayCameras.find((camera) => camera.id === id)?.enabled !== false}
-                  cameraFresh={(id) => (id === selectedId ? isFreshLive(live.status, Boolean(live.frameUrl)) : false)}
-                />
-              </div>
-            </div>
-          ) : null}
-        </div>
-        <aside className="flex h-full min-h-0 w-[clamp(391px,27.6vw,460px)] shrink-0 flex-col">
-          <div className="min-h-0 flex-1 overflow-hidden rounded-[12px] bg-[#141718]/80">
-            {evidenceId ? (
-              <div className="vl-rise h-full min-h-0">
-                <AlertEvidencePanel
-                  eventId={evidenceId}
-                  onBack={() => setEvidenceId(null)}
-                  onOpenLive={(cameraId) => {
-                    userPicked.current = true;
-                    setSelectedId(cameraId);
-                    setMode("focus");
-                    setOnlyCameraAlerts(false);
-                    setEvidenceId(null);
-                  }}
-                />
-              </div>
-            ) : (
-              <ExperienceAlerts
-                events={events}
-                cameraName={cameraName}
-                severity={feedSeverity}
-                onSeverity={setFeedSeverity}
-                onOpen={(id) => setEvidenceId(id)}
-                hasMore={hasMore}
-                loadingMore={loadingMore}
-                onLoadMore={() => void loadMore()}
-                focusCamera={mode === "focus" && selectedId ? { id: selectedId, name: cameraName(selectedId) } : null}
-                onlyCamera={onlyCameraAlerts}
-                onOnlyCamera={setOnlyCameraAlerts}
-              />
-            )}
+    <div className="flex h-full min-h-0 overflow-hidden" data-testid="control-workspace" dir="ltr">
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        {ambient ? (
+          <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden data-testid="ambient-background">
+            {/* Still sampled every few seconds — not a second video decoder. */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={ambient} alt="" className="h-full w-full scale-110 object-cover opacity-25" style={{ filter: "blur(52px) saturate(0.12) brightness(0.55)" }} />
+            <div className="absolute inset-0 bg-[#0B0D0E]/90" />
           </div>
-        </aside>
+        ) : null}
+        <div className="relative flex min-h-0 flex-1 flex-col p-3">{stage}</div>
       </div>
+      {alerts}
     </div>
   );
 }

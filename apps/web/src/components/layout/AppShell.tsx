@@ -5,7 +5,7 @@ import { Suspense, useEffect, useState } from "react";
 import { BottomNav } from "@/components/layout/BottomNav";
 import { DrawerMenu } from "@/components/layout/DrawerMenu";
 import { NavRail } from "@/components/layout/NavRail";
-import { ExperienceHeader } from "@/components/experience/ExperienceHeader";
+import { ExperienceChromeProvider } from "@/components/experience/ExperienceHeader";
 import { StatusBar } from "@/components/layout/StatusBar";
 import { ToastHost } from "@/components/ui/ToastHost";
 import { fetchSystemHealth, type HealthLevel } from "@/lib/system-health";
@@ -94,21 +94,20 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
 
   if (experienceHome) {
     return (
-      <div className="vl-x2 flex h-dvh flex-col overflow-hidden" data-testid="ops-shell">
-        <ExperienceHeader
+      <div className="vl-x2 flex h-dvh flex-row overflow-hidden" data-testid="ops-shell" dir="ltr">
+        <ExperienceChromeProvider
           aiRuntime={aiRuntime.runtime}
           availableCameras={aiRuntime.available}
           enabledCameras={aiRuntime.enabled}
           connectionStatus={connectionStatus}
           systemLevel={systemLevel}
           onOpenMenu={() => setMenuOpen(true)}
-        />
-        <div className="flex min-h-0 flex-1 flex-row overflow-hidden" dir="ltr">
+        >
           <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="ops-main">
             {children}
           </main>
-          <NavRail />
-        </div>
+        </ExperienceChromeProvider>
+        <NavRail />
         <BottomNav />
         <DrawerMenu open={menuOpen} onClose={() => setMenuOpen(false)} />
         <ToastHost />
