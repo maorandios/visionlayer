@@ -549,3 +549,55 @@ async def test_legacy_acknowledged_row_preserved(factory) -> None:
         row = await session.get(Event, "evt_legacy_ack")
         assert row is not None
         assert row.state == "acknowledged"  # not rewritten to resolved
+
+
+@pytest.mark.asyncio
+async def test_counts_respect_created_from_window(client: AsyncClient, auth_headers: dict, factory) -> None:
+    """Alert-window totals come from the counts query, not a paginated list."""
+    from app.adapters.models import Camera
+
+    old = datetime.now(UTC) - timedelta(hours=3)
+    fresh = datetime.now(UTC) - timedelta(minutes=5)
+    async with factory() as session:
+        session.add(Camera(id="cam_win", name="W", enabled=True, status="online"))
+        session.add(
+            Event(
+                id="evt_win_old",
+                camera_id="cam_win",
+                type="zone_enter",
+                severity="critical",
+                started_at=old,
+                created_at=old,
+                state="new",
+                payload_json={},
+                context_json={},
+                revision=1,
+            )
+        )
+        session.add(
+            Event(
+                id="evt_win_new",
+                camera_id="cam_win",
+                type="zone_enter",
+                severity="critical",
+                started_at=fresh,
+                created_at=fresh,
+                state="resolved",
+                payload_json={},
+                context_json={},
+                revision=1,
+            )
+        )
+        await session.commit()
+
+    since = (datetime.now(UTC) - timedelta(minutes=15)).isoformat()
+    body = (
+        await client.get(
+            "/api/v1/events/counts",
+            headers=auth_headers,
+            params={"camera_id": "cam_win", "severity": "critical", "created_from": since},
+        )
+    ).json()
+    assert body["total"] == 1
+    assert body["by_state"].get("resolved") == 1
+    assert "new" not in body["by_state"]

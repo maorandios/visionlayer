@@ -393,12 +393,20 @@ export const api = {
     },
     counts(
       token: string,
-      params?: { camera_id?: string; severity?: string; exclude_lab?: boolean },
+      params?: {
+        camera_id?: string;
+        severity?: string;
+        exclude_lab?: boolean;
+        created_from?: string;
+        created_to?: string;
+      },
     ) {
       const q = new URLSearchParams();
       if (params?.camera_id) q.set("camera_id", params.camera_id);
       if (params?.severity) q.set("severity", params.severity);
       if (params?.exclude_lab) q.set("exclude_lab", "true");
+      if (params?.created_from) q.set("created_from", params.created_from);
+      if (params?.created_to) q.set("created_to", params.created_to);
       const suffix = q.toString() ? `?${q}` : "";
       return request<EventCounts>(`/api/v1/events/counts${suffix}`, {}, token);
     },

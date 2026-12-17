@@ -4,19 +4,13 @@ import { ChevronDown, Layers, LogOut, Menu, User } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { t } from "@/i18n/he";
-import type { HealthLevel } from "@/lib/system-health";
+import { levelLabelHe, type HealthLevel } from "@/lib/system-health";
 import { useAuth } from "@/providers/AuthProvider";
 
 type Props = {
   systemLevel: HealthLevel;
-  /** Server-backed count of new (unclaimed) ops events. */
-  newEvents: number;
-  /** Server-backed in_progress count — shown separately from "new". */
-  inProgressEvents?: number;
-  /** Server-backed new+critical — optional distinct badge. */
-  newCriticalEvents?: number;
-  camerasOnline: number;
-  camerasTotal: number;
+  /** Measured analysis runtime. Unknown stays hidden. */
+  aiRuntime?: "active" | "inactive" | "unknown";
   connectionStatus: "connected" | "connecting" | "disconnected";
   onOpenMenu?: () => void;
 };
@@ -44,9 +38,7 @@ function formatNowHe(): string {
  */
 export function StatusBar({
   systemLevel,
-  newEvents,
-  inProgressEvents = 0,
-  newCriticalEvents = 0,
+  aiRuntime = "unknown",
   connectionStatus,
   onOpenMenu,
 }: Props) {
@@ -59,13 +51,6 @@ export function StatusBar({
     return () => window.clearInterval(id);
   }, []);
 
-  const statusLabel =
-    systemLevel === "ok"
-      ? t("homeSystemActive")
-      : systemLevel === "attention"
-        ? t("systemAttention")
-        : t("homeSystemPartial");
-
   const connLabel =
     connectionStatus === "connected"
       ? t("connectionConnected")
@@ -73,8 +58,7 @@ export function StatusBar({
         ? t("connectionConnecting")
         : t("connectionDisconnected");
 
-  const dotClass =
-    systemLevel === "ok" ? "bg-success" : systemLevel === "attention" ? "bg-warning" : "bg-danger";
+  const dotClass = systemLevel === "attention" ? "bg-warning" : "bg-danger";
 
   const connDot =
     connectionStatus === "connected"
@@ -82,8 +66,6 @@ export function StatusBar({
       : connectionStatus === "connecting"
         ? "bg-warning"
         : "bg-danger";
-
-  const unresolved = newEvents + inProgressEvents;
 
   return (
     <header
@@ -120,13 +102,15 @@ export function StatusBar({
       </span>
 
       <div className="ms-auto flex min-w-0 items-center gap-2 sm:gap-3">
-        <span
-          className="hidden items-center gap-1.5 text-[13px] text-ink-muted md:inline-flex"
-          data-testid="ops-system-status"
-        >
-          <span className={`inline-block h-2 w-2 rounded-full ${dotClass}`} aria-hidden />
-          {statusLabel}
-        </span>
+        {systemLevel !== "ok" ? (
+          <span
+            className="hidden items-center gap-1.5 text-[13px] text-warning md:inline-flex"
+            data-testid="ops-system-status"
+          >
+            <span className={`inline-block h-2 w-2 rounded-full ${dotClass}`} aria-hidden />
+            {levelLabelHe(systemLevel)}
+          </span>
+        ) : null}
 
         <span
           className="hidden items-center gap-1.5 text-[13px] text-ink-muted lg:inline-flex"
@@ -136,26 +120,23 @@ export function StatusBar({
           {connLabel}
         </span>
 
-        {newCriticalEvents > 0 ? (
-          <Link
-            href="/events?state=new&severity=critical"
-            className="rounded-sm border border-danger/45 bg-danger-soft px-2 py-1 text-[12px] font-semibold text-danger"
-            data-testid="ops-new-critical"
-            title={t("statusStripNewCritical")}
+        {aiRuntime === "active" ? (
+          <span
+            className="hidden items-center gap-1.5 text-[13px] text-ink-muted lg:inline-flex"
+            data-testid="status-ai-runtime"
           >
-            {newCriticalEvents} {t("headerNewCritical")}
-          </Link>
-        ) : null}
-
-        {unresolved > 0 ? (
-          <Link
-            href="/events?state=new"
-            className="rounded-sm border border-border bg-surface px-2 py-1 text-[12px] font-medium text-ink"
-            data-testid="ops-new-events"
-            title={`${t("headerNewEvents")}: ${newEvents} · ${t("headerInProgress")}: ${inProgressEvents}`}
+            <span className="inline-block h-2 w-2 rounded-full bg-success" aria-hidden />
+            {t("liAiActive")}
+          </span>
+        ) : aiRuntime === "inactive" ? (
+          <span
+            className="hidden items-center gap-1.5 text-[13px] text-warning lg:inline-flex"
+            data-testid="status-ai-runtime"
+            data-ai="inactive"
           >
-            {unresolved} {t("headerUnresolved")}
-          </Link>
+            <span className="inline-block h-2 w-2 rounded-full bg-warning" aria-hidden />
+            {t("liAiInactive")}
+          </span>
         ) : null}
 
         <div className="relative">

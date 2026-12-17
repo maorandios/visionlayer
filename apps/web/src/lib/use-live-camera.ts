@@ -16,7 +16,11 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
  * - Everything is cancelled on unmount / camera change; object URLs are revoked.
  * - The preview is cosmetic: analysis runs on the server whether or not this hook is mounted.
  */
-export function useLiveCamera(cameraId: string | null | undefined, overlay: boolean) {
+export function useLiveCamera(
+  cameraId: string | null | undefined,
+  overlay: boolean,
+  framePollMs: number = LIVE_FRAME_POLL_MS,
+) {
   const { token } = useAuth();
   const [status, setStatus] = useState<LiveStatus | null>(null);
   const [frameUrl, setFrameUrl] = useState<string | null>(null);
@@ -75,7 +79,7 @@ export function useLiveCamera(cameraId: string | null | undefined, overlay: bool
           await sleep(1000); // no frame yet / connection down: back off, never hammer the API
           continue;
         }
-        await sleep(Math.max(0, LIVE_FRAME_POLL_MS - (performance.now() - t0)));
+        await sleep(Math.max(0, framePollMs - (performance.now() - t0)));
       }
     })();
     return () => {
@@ -86,7 +90,7 @@ export function useLiveCamera(cameraId: string | null | undefined, overlay: bool
         return null;
       });
     };
-  }, [token, cameraId, analysisOn, overlay]);
+  }, [token, cameraId, analysisOn, overlay, framePollMs]);
 
   return { status, frameUrl, refreshStatus: () => setVersion((v) => v + 1) };
 }

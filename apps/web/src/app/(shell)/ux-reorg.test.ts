@@ -81,12 +81,26 @@ describe("command-control UX (Phase 3.3.5D.2B)", () => {
     expect(card).toContain("aspect-video");
   });
 
-  it("control workspace provides video wall layouts", () => {
+  it("experience workspace keeps the live player, alert feed, and evidence inspector", () => {
     const control = read("../../components/control/ControlMonitoringWorkspace.tsx");
+    const stage = read("../../components/experience/ExperienceStage.tsx");
+    const alerts = read("../../components/experience/ExperienceAlerts.tsx");
     expect(control).toContain("control-workspace");
-    expect(control).toContain("video-wall");
-    expect(control).toContain("wall-layout-${opt.id}");
-    expect(control).toContain("OperationalStatusStrip");
+    expect(stage).toContain("video-wall");
+    expect(stage).toContain("camera-toolbar");
+    expect(stage).toContain("back-to-cameras");
+    expect(stage).toContain("wall-layout-${option.id}");
+    expect(stage).not.toContain("x2-filmstrip");
+    expect(stage).not.toContain("activity-timeline");
+    expect(stage).not.toContain("timeline-marker");
+    expect(control).toContain("scopedCameraId");
+    expect(control).not.toContain("analyticsOpen");
+    expect(alerts).toContain("live-alert-feed");
+    expect(control).toContain("AlertEvidencePanel");
+    expect(control).not.toContain("EventResolveDialog");
+    expect(control).not.toContain("claim(");
+    expect(control).not.toContain("in_progress");
+    expect(control).not.toContain("OperationalStatusStrip");
   });
 
   it("cameras management list replaces promotional grid as primary /cameras", () => {

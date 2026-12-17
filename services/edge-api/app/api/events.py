@@ -202,10 +202,16 @@ async def event_counts(
     camera_id: str | None = Query(default=None),
     state: str | None = Query(default=None),
     severity: str | None = Query(default=None),
+    created_from: datetime | None = Query(default=None),
+    created_to: datetime | None = Query(default=None),
     exclude_lab: bool = Query(default=False),
     _user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> EventCountsResponse:
+    """Server-side totals. ``created_from`` / ``created_to`` limit alert activity windows.
+
+    Counts are grouped in the database — callers must not derive a window total from a page.
+    """
     stmt = select(Event.state, func.count()).group_by(Event.state)
     stmt = _apply_filters(
         stmt,
@@ -218,8 +224,8 @@ async def event_counts(
         object_family=None,
         assigned_user_id=None,
         disposition=None,
-        created_from=None,
-        created_to=None,
+        created_from=created_from,
+        created_to=created_to,
         exclude_lab=exclude_lab,
     )
     rows = (await db.execute(stmt)).all()
