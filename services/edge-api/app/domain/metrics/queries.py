@@ -90,16 +90,37 @@ def _agg_value(metric_type: str, total_value: float, total_count: int, total_sum
 
 
 async def summary(session: AsyncSession, f: MetricFilters) -> dict[str, Any]:
-    stmt = select(
-        MetricSample.metric_type,
-        MetricSample.object_class,
-        func.coalesce(func.sum(MetricSample.value), 0.0),
-        func.coalesce(func.sum(MetricSample.count), 0),
-        func.coalesce(func.sum(MetricSample.sum_value), 0.0),
-        func.max(MetricSample.max_value),
-    ).group_by(MetricSample.metric_type, MetricSample.object_class)
-    stmt = _apply(stmt, f, bucket="hour")
-    rows = (await session.execute(stmt)).all()
+    quality = None
+    if f.start is not None and f.end is not None:
+        from app.domain.metrics.window_read import aggregate_rows, load_window_samples
+
+        samples, quality = await load_window_samples(session, f)
+        agg = aggregate_rows(samples)
+        rows = []
+        # Reuse the existing aggregation path by synthesizing the same tuple shape.
+        grouped: dict[tuple[str, str | None], list[float]] = {}
+        for sample in samples:
+            key = (sample.metric_type, sample.object_class)
+            slot = grouped.setdefault(key, [0.0, 0.0, 0.0, None])
+            slot[0] += float(sample.value or 0.0)
+            slot[1] += float(sample.count or 0)
+            slot[2] += float(sample.sum_value or 0.0)
+            if sample.max_value is not None:
+                slot[3] = float(sample.max_value) if slot[3] is None else max(float(slot[3]), float(sample.max_value))
+        rows = [(mt, oc, vals[0], vals[1], vals[2], vals[3]) for (mt, oc), vals in grouped.items()]
+        occupancy_avg = agg.get("occupancy_avg")
+    else:
+        occupancy_avg = None
+        stmt = select(
+            MetricSample.metric_type,
+            MetricSample.object_class,
+            func.coalesce(func.sum(MetricSample.value), 0.0),
+            func.coalesce(func.sum(MetricSample.count), 0),
+            func.coalesce(func.sum(MetricSample.sum_value), 0.0),
+            func.max(MetricSample.max_value),
+        ).group_by(MetricSample.metric_type, MetricSample.object_class)
+        stmt = _apply(stmt, f, bucket="hour")
+        rows = (await session.execute(stmt)).all()
 
     totals: dict[str, float] = {
         METRIC_ZONE_ENTRIES: 0.0,
@@ -180,6 +201,21 @@ async def summary(session: AsyncSession, f: MetricFilters) -> dict[str, Any]:
         ],
         "vehicles": group(VEHICLE_CLASSES),
         "persons": group(frozenset({"person"})),
+        "quality": None
+        if quality is None
+        else {
+            "resolution": quality.resolution,
+            "available_from": quality.available_from,
+            "available_to": quality.available_to,
+            "coverage_seconds": quality.coverage_seconds,
+            "coverage_ratio": quality.coverage_ratio,
+            "availability": quality.availability,
+            "limitations": quality.limitations,
+            "geometry_revisions": quality.geometry_revisions,
+            "requested_from": _aware(f.start),
+            "requested_to": _aware(f.end),
+        },
+        "occupancy_avg": occupancy_avg,
     }
 
 
@@ -283,6 +319,8 @@ async def occupancy(session: AsyncSession, f: MetricFilters) -> list[dict[str, A
                 "peak": st.peak,
                 "peak_at": st.peak_at,
                 "updated_at": st.updated_at,
+                "valid": st.valid,
+                "last_known": st.current,
             }
         )
     out.sort(key=lambda x: (x["camera_id"], x["zone_id"]))

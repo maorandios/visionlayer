@@ -89,6 +89,11 @@ class Settings(BaseSettings):
 
     # Local timezone used for metric hour/day bucket boundaries.
     metrics_timezone: str = Field(default="Asia/Jerusalem", alias="VL_METRICS_TIMEZONE")
+    # Destructive retention stays off unless explicitly enabled. Validation must not delete operational rows.
+    metrics_retention_enabled: bool = Field(default=False, alias="VL_METRICS_RETENTION_ENABLED")
+    metrics_minute_retention_days: int = Field(default=7, alias="VL_METRICS_MINUTE_RETENTION_DAYS")
+    metrics_hour_retention_days: int = Field(default=90, alias="VL_METRICS_HOUR_RETENTION_DAYS")
+    metrics_day_retention_days: int = Field(default=365, alias="VL_METRICS_DAY_RETENTION_DAYS")
 
     event_media_dir: str = Field(default="./data/event-media", alias="VL_EVENT_MEDIA_DIR")
     # Future cleanup jobs will delete files older than this many days (not enforced yet).

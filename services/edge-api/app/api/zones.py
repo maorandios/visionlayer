@@ -79,6 +79,17 @@ async def create_zone(
         created_at=datetime.now(UTC),
     )
     db.add(zone)
+    from app.domain.metrics.geometry_versions import ensure_revision_snapshot
+
+    await ensure_revision_snapshot(
+        db,
+        kind="zone",
+        geometry_id=zone.id,
+        camera_id=zone.camera_id,
+        name=zone.name,
+        points=list(zone.points_json or []),
+        revision=1,
+    )
     await db.commit()
     await db.refresh(zone)
     return _to_response(zone)
@@ -108,8 +119,29 @@ async def update_zone(
         raise NotFoundError("אזור לא נמצא")
     if body.name is not None:
         zone.name = body.name
-    if body.points is not None:
+    if body.points is not None and list(body.points) != list(zone.points_json or []):
+        from app.domain.metrics.geometry_versions import ensure_revision_snapshot
+
+        await ensure_revision_snapshot(
+            db,
+            kind="zone",
+            geometry_id=zone.id,
+            camera_id=zone.camera_id,
+            name=zone.name,
+            points=list(zone.points_json or []),
+            revision=int(zone.revision or 1),
+        )
         zone.points_json = body.points
+        zone.revision = int(zone.revision or 1) + 1
+        await ensure_revision_snapshot(
+            db,
+            kind="zone",
+            geometry_id=zone.id,
+            camera_id=zone.camera_id,
+            name=zone.name,
+            points=list(zone.points_json or []),
+            revision=int(zone.revision),
+        )
     if body.enabled is not None:
         zone.enabled = body.enabled
     await db.commit()

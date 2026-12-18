@@ -6,6 +6,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { AlertEvidencePanel } from "@/components/control/AlertEvidencePanel";
 import { LiveAnalyticsPanel } from "@/components/control/LiveAnalyticsPanel";
 import { ExperienceAlerts } from "@/components/experience/ExperienceAlerts";
+import { FocusContextPanel } from "@/components/experience/FocusContextPanel";
+import { GeometryHostContext } from "@/components/experience/geometry-host";
 import {
   ExperienceStage,
   type CameraAvailability,
@@ -14,6 +16,7 @@ import {
 } from "@/components/experience/ExperienceStage";
 import { useAmbientStill } from "@/components/experience/use-ambient-still";
 import { Button } from "@/components/ui/Button";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { EmptyBlock, ErrorBlock, LoadingBlock } from "@/components/ui/StateBlock";
 import { t } from "@/i18n/he";
 import { api } from "@/lib/api";
@@ -138,15 +141,18 @@ export function ControlMonitoringWorkspace() {
     };
   }, [token, cameraKey]);
 
+  const openCameraRef = useRef<(id: string) => void>(() => undefined);
+  const [editing, setEditing] = useState(false);
+  const [geometryHost, setGeometryHost] = useState<HTMLDivElement | null>(null);
+  const [canvasRevision, setCanvasRevision] = useState(0);
+  const [pendingLeave, setPendingLeave] = useState<string | "overview" | null>(null);
+  const editingRef = useRef(false);
+  editingRef.current = editing;
+
   useEffect(() => {
     const onPick = (event: Event) => {
       const id = (event as CustomEvent<string>).detail;
-      if (!id) return;
-      userPicked.current = true;
-      setSelectedId(id);
-      setMode("focus");
-      setOnlyCameraAlerts(false);
-      setEvidenceId(null);
+      if (id) openCameraRef.current(id);
     };
     window.addEventListener(EXPERIENCE_SELECT_CAMERA, onPick);
     return () => window.removeEventListener(EXPERIENCE_SELECT_CAMERA, onPick);
@@ -248,11 +254,16 @@ export function ControlMonitoringWorkspace() {
   }, [token, cameraKey]);
 
   const openCamera = (id: string) => {
+    if (mode === "focus" && editingRef.current && id !== selectedId) {
+      setPendingLeave(id);
+      return;
+    }
     userPicked.current = true;
     setSelectedId(id);
     setMode("focus");
     setOnlyCameraAlerts(false);
   };
+  openCameraRef.current = openCamera;
 
   const togglePin = (id: string) => {
     setPinned((current) => {
@@ -336,7 +347,12 @@ export function ControlMonitoringWorkspace() {
           detectionsOn={detectionsOn}
           spatialOn={spatialOn}
           onOpen={openCamera}
-          onBack={() => setMode("overview")}
+          editing={editing}
+          onGeometryHost={setGeometryHost}
+          onBack={() => {
+            if (editingRef.current) setPendingLeave("overview");
+            else setMode("overview");
+          }}
           onLayout={(next) => {
             setLayout(next);
             setPage(0);
@@ -350,7 +366,7 @@ export function ControlMonitoringWorkspace() {
             saveSpatialOverlays(next);
           }}
         />
-        {mode === "focus" && selectedId ? (
+        {mode === "focus" && selectedId && !editing ? (
           <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-[#0B0D0E] via-[#0B0D0E]/85 to-transparent px-3 pb-3 pt-12">
             <div className="pointer-events-auto">
               <LiveAnalyticsPanel
@@ -360,6 +376,8 @@ export function ControlMonitoringWorkspace() {
                 cameraName={cameraName}
                 cameraEnabled={(id) => displayCameras.find((camera) => camera.id === id)?.enabled !== false}
                 cameraFresh={(id) => (id === selectedId ? isFreshLive(live.status, Boolean(live.frameUrl)) : false)}
+                canvasRevision={canvasRevision}
+                suppressed={editing}
               />
             </div>
           </div>
@@ -369,6 +387,7 @@ export function ControlMonitoringWorkspace() {
   }
 
   return (
+    <GeometryHostContext.Provider value={geometryHost}>
     <div className="flex h-full min-h-0 overflow-hidden" data-testid="control-workspace" dir="ltr">
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         {ambient ? (
@@ -381,7 +400,41 @@ export function ControlMonitoringWorkspace() {
         ) : null}
         <div className="relative flex min-h-0 flex-1 flex-col p-3">{stage}</div>
       </div>
-      {alerts}
+      {mode === "focus" && selectedId ? (
+        <FocusContextPanel
+          cameraId={selectedId}
+          cameraName={cameraName(selectedId)}
+          events={events}
+          severity={feedSeverity}
+          onSeverity={setFeedSeverity}
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          onLoadMore={() => void loadMore()}
+          onEditingChange={setEditing}
+          onCanvasChange={() => setCanvasRevision((value) => value + 1)}
+        />
+      ) : (
+        alerts
+      )}
+      <ConfirmDialog
+        open={pendingLeave !== null}
+        title="לצאת בלי לשמור?"
+        description="הטיוטה תבוטל. חוקים ומדדים פעילים לא ישתנו."
+        confirmLabel="יציאה"
+        onCancel={() => setPendingLeave(null)}
+        onConfirm={() => {
+          const next = pendingLeave;
+          setPendingLeave(null);
+          setEditing(false);
+          if (next === "overview") setMode("overview");
+          else if (next) {
+            userPicked.current = true;
+            setSelectedId(next);
+            setMode("focus");
+          }
+        }}
+      />
     </div>
+    </GeometryHostContext.Provider>
   );
 }

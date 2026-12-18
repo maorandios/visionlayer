@@ -1,0 +1,362 @@
+"""Central analytics capability registry. Backend validation and the UI read this catalog."""
+
+from __future__ import annotations
+
+from typing import Any
+
+CATEGORIES: list[dict[str, str]] = [
+    {"id": "presence", "label_he": "נוכחות ותפוסה"},
+    {"id": "movement", "label_he": "תנועה וספירה"},
+    {"id": "dwell", "label_he": "שהייה"},
+    {"id": "trends", "label_he": "מגמות פעילות"},
+    {"id": "security", "label_he": "אנליטיקת אבטחה"},
+]
+
+WINDOWS = [
+    "last_5m",
+    "last_15m",
+    "last_30m",
+    "last_1h",
+    "last_24h",
+    "today",
+    "yesterday",
+    "last_7d",
+    "last_30d",
+    "custom",
+]
+
+OBJECT_FILTERS = ["person", "vehicle", "car", "truck", "bus", "motorcycle", "bicycle"]
+
+
+def _metric(**kwargs: Any) -> dict[str, Any]:
+    base = {
+        "object_filters": OBJECT_FILTERS,
+        "time_windows": WINDOWS,
+        "required_parameters": [],
+        "charts": ["kpi"],
+        "historical": True,
+        "resolution": "minute",
+    }
+    base.update(kwargs)
+    return base
+
+
+METRICS: list[dict[str, Any]] = [
+    _metric(
+        id="camera_objects_current",
+        label_he="אובייקטים כרגע במצלמה",
+        description_he="כמה אובייקטים נמצאים כרגע בשדה הראייה.",
+        category="presence",
+        geometry=["camera"],
+        unit="count",
+        aggregation="live",
+        calculation="ספירת מסלולים פעילים במצלמה מתוך אבחון החי. לא ממוצע של אירועים.",
+        historical=False,
+        charts=["kpi"],
+        limitations=["ערך חי בלבד. בלי פריים עדכני הערך אינו אפס אלא לא זמין."],
+    ),
+    _metric(
+        id="occupancy_current",
+        label_he="תפוסה כרגע באזור",
+        description_he="כמה אובייקטים נמצאים כרגע בתוך האזור.",
+        category="presence",
+        geometry=["zone"],
+        unit="count",
+        aggregation="live",
+        calculation="מספר המסלולים הפעילים באזור. אובדן מעקב מוריד תפוסה ואינו יציאה פיזית.",
+        historical=False,
+        charts=["kpi"],
+    ),
+    _metric(
+        id="occupancy_peak",
+        label_he="תפוסת שיא",
+        description_he="המספר הגבוה ביותר של אובייקטים באזור בחלון שנבחר.",
+        category="presence",
+        geometry=["zone"],
+        unit="count",
+        aggregation="max",
+        calculation="המקסימום של דגימות תפוסת השיא בחלון.",
+        charts=["kpi", "line"],
+    ),
+    _metric(
+        id="occupancy_avg",
+        label_he="תפוסה ממוצעת",
+        description_he="ממוצע תפוסה משוקלל לפי משך הזמן שבו כל ערך היה בתוקף.",
+        category="presence",
+        geometry=["zone"],
+        unit="count",
+        aggregation="time_weighted_avg",
+        calculation="סכום (תפוסה × שניות) חלקי סכום השניות שנמדדו. לא ממוצע של ספירות זיהוי.",
+        charts=["kpi", "line"],
+        limitations=["נמדד מרגע שהמערכת התחילה לשמור מקטעי תפוסה. היסטוריה ישנה יותר אינה משוחזרת."],
+    ),
+    _metric(
+        id="occupancy_above",
+        label_he="משך מעל סף תפוסה",
+        description_he="כמה זמן התפוסה באזור הייתה מעל הסף שנבחר.",
+        category="presence",
+        geometry=["zone"],
+        unit="seconds",
+        aggregation="duration",
+        calculation="סכום משכי מקטעי התפוסה שבהם התפוסה גבוהה מהסף, חתוך לחלון.",
+        required_parameters=["threshold_seconds"],
+        charts=["kpi"],
+        limitations=["דורש מקטעי תפוסה. לא ניתן לשחזר מסף היסטורי רק משיא וממוצע."],
+    ),
+    _metric(
+        id="line_crossings",
+        label_he="חציות קו",
+        description_he="ספירת אובייקטים שחצו קו, בשני הכיוונים או בכיוון אחד.",
+        category="movement",
+        geometry=["line"],
+        unit="count",
+        aggregation="sum",
+        calculation="סכום אירועי line_cross אחרי ניכוי כפילויות ביומן.",
+        charts=["kpi", "bar", "sparkline"],
+    ),
+    _metric(
+        id="entries",
+        label_he="כניסות דרך קו",
+        description_he="ספירת אובייקטים החוצים קו בכיוון שנבחר.",
+        category="movement",
+        geometry=["line"],
+        unit="count",
+        aggregation="sum",
+        calculation="חציות קו בכיוון a_to_b או b_to_a. זו אינה כניסה לאזור.",
+        required_parameters=["direction"],
+        charts=["kpi", "bar", "sparkline"],
+    ),
+    _metric(
+        id="exits",
+        label_he="יציאות דרך קו",
+        description_he="ספירת אובייקטים החוצים קו בכיוון היציאה שנבחר.",
+        category="movement",
+        geometry=["line"],
+        unit="count",
+        aggregation="sum",
+        calculation="חציות קו בכיוון ההפוך לכניסה. זו אינה יציאה מאזור.",
+        required_parameters=["direction"],
+        charts=["kpi", "bar", "sparkline"],
+    ),
+    _metric(
+        id="zone_entries",
+        label_he="כניסות לאזור",
+        description_he="כניסות מאושרות מבחוץ אל תוך האזור.",
+        category="movement",
+        geometry=["zone"],
+        unit="count",
+        aggregation="sum",
+        calculation="רק אירועי zone_enter. הופעה ראשונה בתוך האזור אינה נספרת ככניסה.",
+        charts=["kpi", "bar", "sparkline"],
+    ),
+    _metric(
+        id="zone_exits",
+        label_he="יציאות מאזור",
+        description_he="יציאות מאושרות מהאזור.",
+        category="movement",
+        geometry=["zone"],
+        unit="count",
+        aggregation="sum",
+        calculation="רק אירועי zone_exit. אובדן מעקב אינו יציאה.",
+        charts=["kpi", "bar", "sparkline"],
+    ),
+    _metric(
+        id="objects_observed",
+        label_he="מסלולים שנצפו",
+        description_he="מספר מסלולי מעקב שנצפו. מסלול חדש אחרי חזרה נספר שוב.",
+        category="movement",
+        geometry=["camera", "zone"],
+        unit="tracks",
+        aggregation="sum",
+        calculation="תצפית ראשונה של מזהה מסלול לכל מצלמה ומחלקה. זה אינו זיהוי אדם או רכב ייחודי לאורך זמן.",
+        charts=["kpi", "bar"],
+    ),
+    _metric(
+        id="movement_rate",
+        label_he="קצב תנועה לשעה",
+        description_he="מספר החציות או הכניסות חלקי משך החלון בשעות.",
+        category="movement",
+        geometry=["line", "zone"],
+        unit="per_hour",
+        aggregation="rate",
+        calculation="ספירה בחלון חלקי משך החלון בשעות. חלון ריק או חסר כיסוי אינו מוצג כקצב מלא.",
+        charts=["kpi", "line"],
+    ),
+    _metric(
+        id="dwell_avg",
+        label_he="שהייה ממוצעת",
+        description_he="משך שהייה ממוצע של שהיות שהושלמו.",
+        category="dwell",
+        geometry=["zone"],
+        unit="seconds",
+        aggregation="weighted_avg",
+        calculation="סכום משכי השהיות שהושלמו חלקי מספר השהיות. שהייה פעילה אינה נכללת.",
+        charts=["kpi"],
+    ),
+    _metric(
+        id="dwell_max",
+        label_he="שהייה מקסימלית",
+        description_he="השהייה הארוכה ביותר שהושלמה בחלון.",
+        category="dwell",
+        geometry=["zone"],
+        unit="seconds",
+        aggregation="max",
+        calculation="המקסימום של משכי שהייה שהושלמו.",
+        charts=["kpi"],
+    ),
+    _metric(
+        id="dwell_active",
+        label_he="שהייה פעילה",
+        description_he="משך השהייה של אובייקטים שעדיין באזור.",
+        category="dwell",
+        geometry=["zone"],
+        unit="seconds",
+        aggregation="live",
+        calculation="עכשיו פחות זמן הכניסה השמור למסלול הפעיל. שהייה בלי זמן כניסה אינה מומצאת.",
+        historical=False,
+        charts=["kpi"],
+    ),
+    _metric(
+        id="dwell_completed_over",
+        label_he="שהיות שהושלמו מעל סף",
+        description_he="כמה שהיות שהסתיימו נמשכו יותר מהסף.",
+        category="dwell",
+        geometry=["zone"],
+        unit="count",
+        aggregation="count",
+        calculation="ספירת רשומות שהייה שהושלמו עם משך גדול מהסף.",
+        required_parameters=["threshold_seconds"],
+        charts=["kpi"],
+        limitations=["נספר רק משהיות שנשמרו כרשומות. סיכום count/sum/max הישן אינו מספיק לשחזור סף."],
+    ),
+    _metric(
+        id="dwell_active_over",
+        label_he="שוהים כרגע מעל סף",
+        description_he="כמה אובייקטים שנמצאים עכשיו באזור שוהים יותר מהסף.",
+        category="dwell",
+        geometry=["zone"],
+        unit="count",
+        aggregation="live",
+        calculation="ספירת מסלולים פעילים שזמן הכניסה שלהם מוקדם מהסף. בלי פריים עדכני הערך אינו אפס.",
+        required_parameters=["threshold_seconds"],
+        historical=False,
+        charts=["kpi"],
+    ),
+    _metric(
+        id="activity_by_bucket",
+        label_he="פעילות לאורך זמן",
+        description_he="ספירה לפי דקה, שעה או יום.",
+        category="trends",
+        geometry=["camera", "zone", "line"],
+        unit="count",
+        aggregation="sum",
+        calculation="סכום בכל דלי. ממוצעים אינם ממוצעים מחדש בלי משקל.",
+        charts=["bar", "line"],
+    ),
+    _metric(
+        id="peak_activity_period",
+        label_he="תקופת שיא פעילות",
+        description_he="הדלי עם הספירה הגבוהה ביותר בחלון.",
+        category="trends",
+        geometry=["camera", "zone", "line"],
+        unit="count",
+        aggregation="max",
+        calculation="הדלי בעל ערך הסכום הגבוה ביותר ברזולוציה הזמינה.",
+        charts=["bar"],
+    ),
+    _metric(
+        id="period_comparison",
+        label_he="השוואה לתקופה קודמת",
+        description_he="שינוי באחוזים מול חלון קודם באותו אורך.",
+        category="trends",
+        geometry=["camera", "zone", "line"],
+        unit="percent",
+        aggregation="comparison",
+        calculation="(נוכחי - קודם) / קודם. אם הקודם אפס או הכיסוי חסר, לא מוצג אחוז.",
+        charts=["kpi"],
+    ),
+    _metric(
+        id="alerts_total",
+        label_he="סך התראות",
+        description_he="התראות תפעוליות מאושרות בחלון.",
+        category="security",
+        geometry=["camera", "zone"],
+        object_filters=[],
+        unit="count",
+        aggregation="sum",
+        calculation="ספירת אירועים תפעוליים פעם אחת. בדיקות טיוטה, מעבדת וידאו ואירועים סינתטיים לא נכללים.",
+        charts=["kpi", "bar"],
+        required_parameters=[],
+    ),
+    _metric(
+        id="alerts_by_severity",
+        label_he="התראות לפי חומרה",
+        description_he="פילוח התראות תפעוליות לפי חומרה.",
+        category="security",
+        geometry=["camera"],
+        object_filters=[],
+        unit="count",
+        aggregation="breakdown",
+        calculation="ספירת אירועים תפעוליים לפי severity.",
+        charts=["breakdown"],
+    ),
+    _metric(
+        id="alerts_by_rule",
+        label_he="התראות לפי חוק",
+        description_he="פילוח התראות תפעוליות לפי חוק.",
+        category="security",
+        geometry=["camera"],
+        object_filters=[],
+        unit="count",
+        aggregation="breakdown",
+        calculation="ספירת אירועים תפעוליים לפי rule_id, עם הקשר החוק שנשמר באירוע.",
+        charts=["breakdown"],
+    ),
+]
+
+
+# Metrics the product can create, calculate and render. Others stay in the catalog as unavailable.
+SELECTABLE_IDS: frozenset[str] = frozenset(
+    {
+        "camera_objects_current",
+        "occupancy_current",
+        "occupancy_peak",
+        "occupancy_avg",
+        "occupancy_above",
+        "line_crossings",
+        "entries",
+        "exits",
+        "zone_entries",
+        "zone_exits",
+        "objects_observed",
+        "movement_rate",
+        "dwell_avg",
+        "dwell_max",
+        "dwell_active",
+        "dwell_active_over",
+        "dwell_completed_over",
+        "activity_by_bucket",
+        "peak_activity_period",
+        "period_comparison",
+        "alerts_total",
+        "alerts_by_severity",
+        "alerts_by_rule",
+    }
+)
+
+
+def catalog_payload() -> dict[str, Any]:
+    metrics = []
+    for item in METRICS:
+        row = dict(item)
+        row["selectable"] = item["id"] in SELECTABLE_IDS
+        row["availability"] = "implemented" if row["selectable"] else "unavailable"
+        metrics.append(row)
+    return {"categories": CATEGORIES, "metrics": metrics, "windows": WINDOWS}
+
+
+def metric_by_id(metric_id: str) -> dict[str, Any] | None:
+    for item in METRICS:
+        if item["id"] == metric_id:
+            return item
+    return None

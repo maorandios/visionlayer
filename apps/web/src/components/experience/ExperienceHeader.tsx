@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, LogOut, Menu, User } from "lucide-react";
+import { LogOut, Menu, User } from "lucide-react";
 import Link from "next/link";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { CommandPalette } from "@/components/experience/CommandPalette";
@@ -56,7 +56,7 @@ export function ExperienceClock() {
   );
 }
 
-/** User menu, kept as it was. Sits at the far left of the camera strip. */
+/** Account control: settings and logout. Anchored to the bottom of the right rail. */
 export function ExperienceUserMenu() {
   const chrome = useContext(ExperienceChromeContext);
   const { user, logout } = useAuth();
@@ -76,52 +76,49 @@ export function ExperienceUserMenu() {
 
   return (
     <>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="relative">
         {chrome?.onOpenMenu ? (
           <button
             type="button"
             onClick={chrome.onOpenMenu}
             aria-label={t("navMenu")}
             data-testid="ops-menu-button"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-white/5 hover:text-ink md:hidden"
+            className="mb-1 flex h-9 w-full items-center justify-center rounded-[10px] text-ink-muted hover:bg-white/5 hover:text-ink md:hidden"
           >
             <Menu className="h-4 w-4" strokeWidth={1.75} aria-hidden />
           </button>
         ) : null}
-        <div className="relative">
-          <button
-            type="button"
-            className="flex items-center gap-1.5 rounded-md px-1.5 py-1.5 text-[13px] text-ink-muted hover:bg-white/5 hover:text-ink"
-            data-testid="status-user-menu"
-            aria-expanded={menuOpen}
-            onClick={() => setMenuOpen((open) => !open)}
-          >
-            <User className="h-4 w-4" aria-hidden />
-            <span className="hidden max-w-[8rem] truncate font-medium sm:inline">{user?.username ?? "—"}</span>
-            <ChevronDown className="h-3.5 w-3.5 opacity-60" aria-hidden />
-          </button>
-          {menuOpen ? (
-            <>
-              <button type="button" className="fixed inset-0 z-40 cursor-default" aria-label={t("close")} onClick={() => setMenuOpen(false)} />
-              <div className="absolute end-0 top-full z-50 mt-1 min-w-[10rem] rounded-lg border border-border bg-surface py-1 text-[13px]" role="menu" dir="rtl">
-                <Link href="/admin" className="block px-3 py-2 text-ink-muted hover:bg-toolbar hover:text-ink" onClick={() => setMenuOpen(false)}>
-                  {t("navAdmin")}
-                </Link>
-                <button
-                  type="button"
-                  className="flex w-full items-center gap-2 px-3 py-2 text-start text-ink-muted hover:bg-toolbar hover:text-ink"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    void logout();
-                  }}
-                >
-                  <LogOut className="h-3.5 w-3.5" aria-hidden />
-                  {t("logout")}
-                </button>
-              </div>
-            </>
-          ) : null}
-        </div>
+        <button
+          type="button"
+          className="flex w-full flex-col items-center justify-center gap-1.5 rounded-[10px] px-1 py-1 text-[11px] leading-none text-ink-muted hover:text-ink"
+          data-testid="status-user-menu"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          <User className="h-6 w-6 shrink-0" strokeWidth={1.75} aria-hidden />
+          <span className="max-w-full truncate">{user?.username ?? "—"}</span>
+        </button>
+        {menuOpen ? (
+          <>
+            <button type="button" className="fixed inset-0 z-40 cursor-default" aria-label={t("close")} onClick={() => setMenuOpen(false)} />
+            <div className="absolute bottom-full right-0 z-50 mb-1 min-w-[10rem] rounded-lg border border-[#303637] bg-[#141718] py-1 text-[13px]" role="menu" dir="rtl">
+              <Link href="/admin" className="block px-3 py-2 text-ink-muted hover:bg-white/5 hover:text-ink" onClick={() => setMenuOpen(false)}>
+                {t("navAdmin")}
+              </Link>
+              <button
+                type="button"
+                className="flex w-full items-center gap-2 px-3 py-2 text-start text-ink-muted hover:bg-white/5 hover:text-ink"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void logout();
+                }}
+              >
+                <LogOut className="h-3.5 w-3.5" aria-hidden />
+                {t("logout")}
+              </button>
+            </div>
+          </>
+        ) : null}
       </div>
       {searchOpen ? <CommandPalette onClose={() => setSearchOpen(false)} /> : null}
     </>

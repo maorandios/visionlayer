@@ -190,7 +190,15 @@ export function StepCountMode() {
   const { state, choose } = useWizard();
   return (
     <div className="space-y-4" data-testid="wizard-step-count-mode">
-      <StepTitle title={state.object ? `איפה לספור ${OBJECT_BY_ID[state.object].plural}?` : "איפה לספור?"} />
+      <StepTitle
+        title={
+          state.object === "both"
+            ? "איפה לספור אנשים ורכבים?"
+            : state.object
+              ? `איפה לספור ${OBJECT_BY_ID[state.object].plural}?`
+              : "איפה לספור?"
+        }
+      />
       <ul className="grid gap-2 md:grid-cols-2">
         {COUNT_MODES.map((m) => (
           <li key={m.id}>

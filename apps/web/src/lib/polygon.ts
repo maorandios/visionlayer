@@ -15,6 +15,23 @@ export function pixelToNormalized(
   return [clamp01(x / width), clamp01(y / height)];
 }
 
+/** Map a screen click into the SVG viewBox, including letterboxing from preserveAspectRatio. */
+export function clientToViewBoxPoint(
+  svg: SVGSVGElement,
+  clientX: number,
+  clientY: number,
+  width: number,
+  height: number,
+): Point {
+  const point = svg.createSVGPoint();
+  point.x = clientX;
+  point.y = clientY;
+  const matrix = svg.getScreenCTM();
+  if (!matrix) return [0, 0];
+  const local = point.matrixTransform(matrix.inverse());
+  return [clamp01(local.x / width), clamp01(local.y / height)];
+}
+
 export function normalizedToPixel(
   point: Point,
   width: number,

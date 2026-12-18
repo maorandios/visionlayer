@@ -190,14 +190,18 @@ export function verb(key: VerbKey, gender: Gender): string {
 }
 
 /** Gender of the singular label for a class list (defaults to masculine for unknown classes). */
-export function genderForClasses(classes: string[]): Gender {
+function objectDefForClasses(classes: string[]): ObjectDef | null {
   const id = objectForClasses(classes);
-  return id ? OBJECT_BY_ID[id].gender : "m";
+  if (!id || id === "both") return null;
+  return OBJECT_BY_ID[id];
+}
+
+export function genderForClasses(classes: string[]): Gender {
+  return objectDefForClasses(classes)?.gender ?? "m";
 }
 
 export function pluralGenderForClasses(classes: string[]): Gender {
-  const id = objectForClasses(classes);
-  return id ? OBJECT_BY_ID[id].pluralGender : "m";
+  return objectDefForClasses(classes)?.pluralGender ?? "m";
 }
 
 export const OBJECT_BY_ID: Record<Exclude<WizardObjectId, "both">, ObjectDef> = Object.fromEntries(

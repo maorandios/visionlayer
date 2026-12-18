@@ -15,8 +15,9 @@ MetricType = Literal[
     "unique_objects",
     "dwell",
     "occupancy_peak",
+    "occupancy_integral",
 ]
-MetricBucket = Literal["hour", "day"]
+MetricBucket = Literal["minute", "hour", "day"]
 BreakdownBy = Literal["camera", "zone", "line", "object_class", "direction"]
 
 
@@ -43,6 +44,8 @@ class OccupancyItem(BaseModel):
     peak: int
     peak_at: str | None = None
     updated_at: str | None = None
+    valid: bool = True
+    last_known: int | None = None
 
 
 class ClassTotals(BaseModel):
@@ -72,6 +75,8 @@ class MetricsSummaryResponse(BaseModel):
     by_class: list[ClassTotals]
     vehicles: GroupTotals
     persons: GroupTotals
+    quality: dict | None = None
+    occupancy_avg: float | None = None
 
     model_config = {"populate_by_name": True}
 

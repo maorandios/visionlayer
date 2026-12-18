@@ -531,6 +531,74 @@ export const api = {
         token,
       );
     },
+    catalog(token: string) {
+      return request<{
+        categories: Array<{ id: string; label_he: string }>;
+        metrics: Array<{
+          id: string;
+          label_he: string;
+          description_he: string;
+          category: string;
+          selectable: boolean;
+          availability: string;
+          required_parameters?: string[];
+          geometry?: string[];
+        }>;
+        windows: string[];
+      }>("/api/v1/metrics/catalog", {}, token);
+    },
+    readings(token: string, cameraId: string, window?: string) {
+      const q = new URLSearchParams({ camera_id: cameraId });
+      if (window) q.set("window", window);
+      return request<{ camera_id: string; items: import("@/lib/metric-wizard/types").MetricReading[] }>(
+        `/api/v1/metrics/readings?${q.toString()}`,
+        {},
+        token,
+      );
+    },
+    reading(token: string, definitionId: string, window?: string) {
+      const q = window ? `?window=${encodeURIComponent(window)}` : "";
+      return request<import("@/lib/metric-wizard/types").MetricReading>(
+        `/api/v1/metric-definitions/${definitionId}/reading${q}`,
+        {},
+        token,
+      );
+    },
+    evaluate(token: string, params: Record<string, string | number | undefined | null>) {
+      const q = new URLSearchParams();
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== null && value !== "") q.set(key, String(value));
+      }
+      return request<import("@/lib/metric-wizard/types").MetricReading>(`/api/v1/metrics/evaluate?${q.toString()}`, {}, token);
+    },
+  },
+
+  metricPreferences: {
+    get(token: string, cameraId: string) {
+      return request<{
+        camera_id: string;
+        items: Array<{
+          metric_definition_id: string;
+          window_id: string;
+          visible_on_canvas: boolean;
+          display_order: number;
+          chart_type: string;
+        }>;
+      }>(`/api/v1/cameras/${cameraId}/metric-preferences`, {}, token);
+    },
+    put(
+      token: string,
+      cameraId: string,
+      items: Array<{
+        metric_definition_id: string;
+        window_id: string;
+        visible_on_canvas: boolean;
+        display_order: number;
+        chart_type?: string;
+      }>,
+    ) {
+      return request(`/api/v1/cameras/${cameraId}/metric-preferences`, { method: "PUT", body: JSON.stringify({ items }) }, token);
+    },
   },
 
   /** Persisted Metric Definitions (what the camera continuously measures). */

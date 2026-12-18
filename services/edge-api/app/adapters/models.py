@@ -13,6 +13,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -71,6 +72,7 @@ class Zone(Base):
     points_json: Mapped[list[Any]] = mapped_column(JSON, nullable=False)
     direction: Mapped[str | None] = mapped_column(String(32), nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -95,6 +97,7 @@ class Line(Base):
     label_a_to_b: Mapped[str | None] = mapped_column(String(100), nullable=True)
     label_b_to_a: Mapped[str | None] = mapped_column(String(100), nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -142,7 +145,8 @@ class MetricSample(Base):
     line_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     object_class: Mapped[str | None] = mapped_column(String(64), nullable=True)
     direction: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    bucket: Mapped[str] = mapped_column(String(16), nullable=False)  # hour | day | week | month
+    geometry_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    bucket: Mapped[str] = mapped_column(String(16), nullable=False)  # minute | hour | day | week | month
     bucket_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     value: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -206,9 +210,102 @@ class MetricDefinition(Base):
     line_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     direction: Mapped[str | None] = mapped_column(String(32), nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    geometry_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    params_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class GeometryRevision(Base):
+    """Immutable snapshot of a zone or line at one revision. Historical metrics point here."""
+
+    __tablename__ = "geometry_revisions"
+    __table_args__ = (UniqueConstraint("geometry_kind", "geometry_id", "revision", name="uq_geometry_revision"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    geometry_kind: Mapped[str] = mapped_column(String(16), nullable=False, index=True)  # zone | line
+    geometry_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    camera_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    points_json: Mapped[list[Any]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class MetricOccupancySegment(Base):
+    """Closed occupancy interval. Average occupancy is duration-weighted from these rows."""
+
+    __tablename__ = "metric_occupancy_segments"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    scope: Mapped[str] = mapped_column(String(32), nullable=False, default="production", index=True)
+    analysis_run_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    camera_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    zone_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    geometry_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    ended_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    occupancy: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    counts_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class MetricCoverageInterval(Base):
+    """Actual analysis availability. Configured camera.enabled is not coverage."""
+
+    __tablename__ = "metric_coverage_intervals"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    scope: Mapped[str] = mapped_column(String(32), nullable=False, default="production", index=True)
+    analysis_run_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    camera_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    reason: Mapped[str] = mapped_column(String(64), nullable=False, default="analysis")
+
+
+class MetricDwellSession(Base):
+    """Completed zone stay. Threshold dwell metrics cannot be rebuilt from count/sum/max alone."""
+
+    __tablename__ = "metric_dwell_sessions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source_key: Mapped[str] = mapped_column(String(400), nullable=False, unique=True)
+    scope: Mapped[str] = mapped_column(String(32), nullable=False, default="production", index=True)
+    analysis_run_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    camera_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    zone_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    object_class: Mapped[str] = mapped_column(String(64), nullable=False)
+    geometry_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    duration_seconds: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    completed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class MetricDisplayPref(Base):
+    """Per-user presentation preferences. Separate from metric definitions and samples."""
+
+    __tablename__ = "metric_display_prefs"
+    __table_args__ = (
+        UniqueConstraint("user_id", "camera_id", "metric_definition_id", name="uq_metric_display_pref"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    camera_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    metric_definition_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    window_id: Mapped[str] = mapped_column(String(32), nullable=False, default="last_15m")
+    visible_on_canvas: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    chart_type: Mapped[str] = mapped_column(String(32), nullable=False, default="kpi")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )

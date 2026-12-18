@@ -20,8 +20,8 @@ export function PlaceLineSetup() {
     return <p className="text-sm text-ink-muted">בחרו מצלמה ואובייקט לפני הגדרת הקו.</p>;
   }
 
-  const objectType = object as VisionObjectType;
-  const objLabel = OBJECT_BY_ID[object].label;
+  const objectType: VisionObjectType = object && object !== "both" ? object : "person";
+  const objLabel = object === "both" ? "אנשים ורכבים" : object ? OBJECT_BY_ID[object].label : "אובייקטים";
   const contextTitle =
     state.action === "count" && state.countMode === "line"
       ? `ספירה בחציית קו — ${objLabel}`

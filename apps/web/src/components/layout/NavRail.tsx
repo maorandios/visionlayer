@@ -4,6 +4,7 @@ import { ChevronsLeft, ChevronsRight } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
+import { ExperienceUserMenu } from "@/components/experience/ExperienceHeader";
 import { t } from "@/i18n/he";
 import { DESKTOP_RAIL_NAV, isNavActive } from "@/lib/navigation";
 import { loadRailExpanded, saveRailExpanded } from "@/lib/workspace-prefs";
@@ -83,6 +84,7 @@ export function NavRail() {
             );
           })
         )}
+        {homeRail ? <ExperienceUserMenu /> : null}
       </nav>
       {homeRail ? null : (
       <button

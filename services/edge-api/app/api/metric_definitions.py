@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,6 +42,9 @@ def _to_response(row: MetricDefinition) -> MetricDefinitionResponse:
         line_id=row.line_id,
         direction=row.direction,
         enabled=row.enabled,
+        params=dict(row.params_json or {}),
+        display_order=int(row.display_order or 0),
+        geometry_revision=row.geometry_revision,
         created_at=row.created_at,
         updated_at=row.updated_at,
         engine_metric_type=hint.get("engine_metric_type"),
@@ -97,6 +100,14 @@ def _normalize_scope(
         return "line", None, line_id, direction_default
     if spatial == "zone":
         return "zone", zone_id, None, None
+    if spatial == "camera":
+        return "camera", None, None, None
+    if spatial == "flexible":
+        if line_id:
+            return "line", None, line_id, direction_default
+        if zone_id or scope_type == "zone":
+            return "zone", zone_id, None, None
+        return "camera", None, None, None
     # optional_zone
     if scope_type == "zone" or zone_id:
         return "zone", zone_id, None, None
@@ -151,6 +162,7 @@ async def create_camera_metric(
         zone_id=zone_id,
         line_id=line_id,
         direction=direction,
+        params=body.params,
     )
     if errors:
         raise ValidationAppError("; ".join(errors))
@@ -188,6 +200,8 @@ async def create_camera_metric(
         line_id=line_id,
         direction=direction,
         enabled=body.enabled,
+        params_json=dict(body.params or {}),
+        display_order=body.display_order,
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
     )
@@ -195,6 +209,22 @@ async def create_camera_metric(
     await db.commit()
     await db.refresh(row)
     return _to_response(row)
+
+
+@router.get("/api/v1/metric-definitions/{metric_id}/reading")
+async def read_metric_definition(
+    metric_id: str,
+    request: Request,
+    window: str | None = None,
+    _user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    from app.api.metrics import _reading_for_definition
+
+    row = await db.get(MetricDefinition, metric_id)
+    if row is None:
+        raise NotFoundError("מדד לא נמצא")
+    return await _reading_for_definition(request, db, row, window)
 
 
 @router.get("/api/v1/metric-definitions/{metric_id}", response_model=MetricDefinitionResponse)
@@ -230,6 +260,9 @@ async def update_metric_definition(
     if body.line_id is not None:
         line_id = body.line_id
     direction = body.direction if body.direction is not None else row.direction
+    params = dict(row.params_json or {})
+    if body.params is not None:
+        params = dict(body.params)
 
     scope_type, zone_id, line_id, _ = _normalize_scope(metric_type, scope_type, zone_id, line_id)
 
@@ -240,6 +273,7 @@ async def update_metric_definition(
         zone_id=zone_id,
         line_id=line_id,
         direction=direction,
+        params=params,
     )
     if errors:
         raise ValidationAppError("; ".join(errors))
@@ -255,6 +289,9 @@ async def update_metric_definition(
     row.zone_id = zone_id
     row.line_id = line_id
     row.direction = direction
+    row.params_json = params
+    if body.display_order is not None:
+        row.display_order = body.display_order
     if body.enabled is not None:
         row.enabled = body.enabled
     row.updated_at = datetime.now(UTC)

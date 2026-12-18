@@ -48,6 +48,16 @@ export function engineMetricType(def: MetricDefinition): string {
       return "dwell";
     case "objects_observed":
       return "unique_objects";
+    case "zone_entries":
+      return "zone_entries";
+    case "zone_exits":
+      return "zone_exits";
+    case "occupancy_avg":
+      return "occupancy_integral";
+    case "movement_rate":
+      return "line_crossings";
+    case "dwell_completed_over":
+      return "dwell";
     default:
       return "unique_objects";
   }
@@ -84,7 +94,8 @@ export function valueFromSummary(def: MetricDefinition, summary: MetricsSummary 
       const occ = def.zone_id
         ? summary.occupancy.find((o) => o.zone_id === def.zone_id)
         : summary.occupancy[0];
-      return { value: formatCount(occ?.current ?? 0), context: "עכשיו" };
+      if (!occ || occ.valid === false) return { value: "—", context: "לא עדכני" };
+      return { value: formatCount(occ.current), context: "עכשיו" };
     }
     case "occupancy_peak": {
       const occ = def.zone_id
@@ -105,7 +116,18 @@ export function valueFromSummary(def: MetricDefinition, summary: MetricsSummary 
     case "entries":
     case "exits":
     case "line_crossings":
+    case "movement_rate":
       return { value: formatCount(summary.totals.line_crossings) };
+    case "zone_entries":
+      return { value: formatCount(summary.totals.zone_entries) };
+    case "zone_exits":
+      return { value: formatCount(summary.totals.zone_exits) };
+    case "occupancy_avg":
+      return { value: summary.occupancy_avg == null ? "—" : formatCount(summary.occupancy_avg) };
+    case "alerts_total":
+      return { value: formatCount(summary.totals.events_total) };
+    case "dwell_completed_over":
+      return { value: "—", context: "נספר משהיות שנשמרו" };
     default:
       return { value: formatCount(summary.totals.unique_objects) };
   }

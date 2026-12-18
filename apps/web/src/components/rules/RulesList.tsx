@@ -19,6 +19,7 @@ type Props = {
   onDuplicate?: (ruleId: string) => void;
   onDelete: (ruleId: string) => void;
   togglingId?: string | null;
+  createLabel?: string;
 };
 
 /**
@@ -35,6 +36,7 @@ export function RulesList({
   onDuplicate,
   onDelete,
   togglingId = null,
+  createLabel = t("createRuleCta"),
 }: Props) {
   const sorted = useMemo(() => sortRulesOperational(rules), [rules]);
   const activeCount = rules.filter((r) => r.enabled).length;
@@ -56,7 +58,7 @@ export function RulesList({
           action={
             <Button onClick={onCreate} data-testid="rules-create-first">
               <Plus className="h-4 w-4" strokeWidth={2} aria-hidden />
-              {t("createFirstRule")}
+              {createLabel}
             </Button>
           }
         />
@@ -79,7 +81,7 @@ export function RulesList({
         </p>
         <Button size="sm" onClick={onCreate} data-testid="rules-create">
           <Plus className="h-4 w-4" strokeWidth={2} aria-hidden />
-          {t("createRuleCta")}
+          {createLabel}
         </Button>
       </div>
 

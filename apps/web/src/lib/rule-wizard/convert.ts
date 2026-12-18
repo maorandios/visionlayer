@@ -72,8 +72,9 @@ function resolveObjectFilters(state: RuleWizardState): {
   if (state.object === "vehicle") {
     return { object_classes: [], object_families: ["VEHICLE"] };
   }
-  if (state.object != null && state.object !== "both" && OBJECT_BY_ID[state.object]) {
-    return { object_classes: [...OBJECT_BY_ID[state.object].classes] };
+  if (state.object != null) {
+    const def = OBJECT_BY_ID[state.object as Exclude<typeof state.object, "both">];
+    if (def) return { object_classes: [...def.classes] };
   }
   if (state.objectFamilies.length > 0) {
     return { object_classes: [], object_families: [...state.objectFamilies] };

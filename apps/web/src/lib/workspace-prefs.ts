@@ -177,6 +177,37 @@ export function saveAnalyticsWidgets(widgets: AnalyticsWidgetPref[]): void {
   safeSet(WIDGETS_KEY, JSON.stringify(widgets.slice(0, 12)));
 }
 
+const CANVAS_KEY = "vl.cc.canvasMetrics";
+
+/** null = show the camera's enabled metrics (up to five). An array is an explicit selection. */
+export function loadCanvasMetrics(cameraId: string): string[] | null {
+  const raw = safeGet(CANVAS_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const value = parsed[cameraId];
+    if (!Array.isArray(value)) return null;
+    return value.filter((item): item is string => typeof item === "string").slice(0, 5);
+  } catch {
+    return null;
+  }
+}
+
+export function saveCanvasMetrics(cameraId: string, ids: string[]): void {
+  let current: Record<string, string[]> = {};
+  const raw = safeGet(CANVAS_KEY);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, string[]>;
+      if (parsed && typeof parsed === "object") current = parsed;
+    } catch {
+      current = {};
+    }
+  }
+  current[cameraId] = ids.slice(0, 5);
+  safeSet(CANVAS_KEY, JSON.stringify(current));
+}
+
 export function layoutCellCount(layout: VideoWallLayout): number {
   switch (layout) {
     case "1":

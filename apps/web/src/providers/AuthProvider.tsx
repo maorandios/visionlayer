@@ -9,7 +9,7 @@ import {
   useMemo,
   useState,
 } from "react";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { getStoredToken, setStoredToken } from "@/lib/auth-storage";
 import type { HubInfo, User } from "@/lib/types";
 
@@ -39,9 +39,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(null);
       return;
     }
-    setToken(tkn);
-    const me = await api.me(tkn);
-    setUser(me);
+    try {
+      const me = await api.me(tkn);
+      setToken(tkn);
+      setUser(me);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        setStoredToken(null);
+        setToken(null);
+        setUser(null);
+        return;
+      }
+      throw error;
+    }
   }, []);
 
   useEffect(() => {

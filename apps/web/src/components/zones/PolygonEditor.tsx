@@ -1,8 +1,10 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useGeometryHost } from "@/components/experience/geometry-host";
 import { Button } from "@/components/ui/Button";
-import { pixelToNormalized, pointsToSvgPath, type Point } from "@/lib/polygon";
+import { clientToViewBoxPoint, pixelToNormalized, pointsToSvgPath, type Point } from "@/lib/polygon";
 import { t } from "@/i18n/he";
 
 const W = 640;
@@ -16,38 +18,44 @@ type Props = {
 
 export function PolygonEditor({ points, onChange, backgroundImageUrl }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
+  const host = useGeometryHost();
   const [dragIndex, setDragIndex] = useState<number | null>(null);
+
+  const toPoint = useCallback((clientX: number, clientY: number): Point | null => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    if (host) return clientToViewBoxPoint(svg, clientX, clientY, W, H);
+    const rect = svg.getBoundingClientRect();
+    return pixelToNormalized(clientX - rect.left, clientY - rect.top, rect.width, rect.height);
+  }, [host]);
 
   const handlePointer = useCallback(
     (clientX: number, clientY: number) => {
-      const svg = svgRef.current;
-      if (!svg) return;
-      const rect = svg.getBoundingClientRect();
-      const x = clientX - rect.left;
-      const y = clientY - rect.top;
-      onChange([...points, pixelToNormalized(x, y, rect.width, rect.height)]);
+      const next = toPoint(clientX, clientY);
+      if (!next) return;
+      onChange([...points, next]);
     },
-    [onChange, points],
+    [onChange, points, toPoint],
   );
 
-  return (
-    <div className="space-y-3">
+  const surface = (
       <div
-        className="relative overflow-hidden rounded-lg border border-border bg-muted"
+        className={host ? "absolute inset-0" : "relative overflow-hidden rounded-lg border border-border bg-muted"}
         dir="ltr"
       >
         <svg
           ref={svgRef}
           viewBox={`0 0 ${W} ${H}`}
-          className="aspect-video w-full touch-none bg-canvas"
+          className={host ? "h-full w-full touch-none" : "aspect-video w-full touch-none bg-canvas"}
+          preserveAspectRatio={host ? "xMidYMid meet" : undefined}
           onPointerDown={(e) => {
             if (dragIndex !== null) return;
             handlePointer(e.clientX, e.clientY);
           }}
         >
-          {backgroundImageUrl ? (
+          {backgroundImageUrl && !host ? (
             <image href={backgroundImageUrl} x={0} y={0} width={W} height={H} preserveAspectRatio="xMidYMid slice" />
-          ) : (
+          ) : host ? null : (
             <>
               <rect width={W} height={H} fill="url(#grid)" opacity={0.15} />
               <defs>
@@ -85,16 +93,16 @@ export function PolygonEditor({ points, onChange, backgroundImageUrl }: Props) {
                   if (dragIndex !== i) return;
                   const svg = svgRef.current;
                   if (!svg) return;
-                  const rect = svg.getBoundingClientRect();
-                  const nx = (e.clientX - rect.left) / rect.width;
-                  const ny = (e.clientY - rect.top) / rect.height;
+                  const nextPoint = host
+                    ? clientToViewBoxPoint(svg, e.clientX, e.clientY, W, H)
+                    : pixelToNormalized(
+                        e.clientX - svg.getBoundingClientRect().left,
+                        e.clientY - svg.getBoundingClientRect().top,
+                        svg.getBoundingClientRect().width,
+                        svg.getBoundingClientRect().height,
+                      );
                   const next = [...points];
-                  next[i] = pixelToNormalized(
-                    nx * rect.width,
-                    ny * rect.height,
-                    rect.width,
-                    rect.height,
-                  );
+                  next[i] = nextPoint;
                   onChange(next);
                 }}
                 onPointerUp={() => setDragIndex(null)}
@@ -102,13 +110,18 @@ export function PolygonEditor({ points, onChange, backgroundImageUrl }: Props) {
             );
           })}
         </svg>
-        {!backgroundImageUrl ? (
+        {!backgroundImageUrl && !host ? (
           <p className="absolute bottom-2 start-2 rounded-lg bg-surface/90 px-2 py-1 text-xs text-ink-muted">
             {t("previewPlaceholder")}
           </p>
         ) : null}
       </div>
-      <p className="text-xs text-ink-muted">{t("tapToAddPoint")}</p>
+  );
+
+  return (
+    <div className="space-y-3">
+      {host ? createPortal(surface, host) : surface}
+      <p className="text-xs text-ink-muted">{host ? "הפריים על המסך קפוא. סמנו את האזור ישירות על הווידאו." : t("tapToAddPoint")}</p>
       <div className="flex flex-wrap gap-2">
         <Button
           variant="secondary"

@@ -71,7 +71,7 @@ export function MetricWizard({
     if (initial) {
       return {
         metricType: initial.metric_type,
-        objectType: initial.object_type,
+        objectType: initial.object_type === "any" ? null : initial.object_type,
         scopeType: initial.scope_type,
         zoneId: initial.zone_id,
         lineId: initial.line_id,

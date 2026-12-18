@@ -5,17 +5,13 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { t } from "@/i18n/he";
 import { api } from "@/lib/api";
-import {
-  filtersForDefinition,
-  valueFromSummary,
-  engineMetricType,
-} from "@/lib/activity-from-definitions";
+import { formatMetricValue, WINDOW_LABELS, windowToPreset } from "@/lib/metric-display";
+import type { MetricReading } from "@/lib/metric-wizard/types";
 import { alertWindowMs, type AlertWindowId } from "@/lib/live-intelligence";
 import type { MetricDefinition } from "@/lib/metric-wizard/types";
-import { metricTypeConfig } from "@/lib/vision-capabilities";
-import type { MetricType, MetricsTimeseries } from "@/lib/types";
 import {
   loadAnalyticsWidgets,
+  loadCanvasMetrics,
   saveAnalyticsWidgets,
   type AnalyticsWidgetPref,
 } from "@/lib/workspace-prefs";
@@ -34,36 +30,49 @@ type Props = {
   scopedCameraId?: string;
   /** False when that camera has no current frame, so a live occupancy value is stale. */
   cameraFresh?: (id: string) => boolean;
+  /** Hide the overlay while geometry is being drawn. */
+  suppressed?: boolean;
+  /** Bumped when the user changes which metrics appear on the frame. */
+  canvasRevision?: number;
 };
 
 type WidgetValue = {
   value: string;
   unit?: string;
   updatedAt: string | null;
-  trend?: number[];
+  trend?: Array<number | null>;
   unavailable?: boolean;
+  partial?: boolean;
 };
 
-function Spark({ points }: { points: number[] }) {
-  const max = Math.max(...points, 1);
+function Spark({ points }: { points: Array<number | null> }) {
+  const present = points.filter((value): value is number => value != null);
+  if (present.length < 2) return null;
+  const max = Math.max(...present, 1);
   const w = 88;
   const h = 22;
   const step = points.length > 1 ? w / (points.length - 1) : w;
-  const d = points
-    .map((value, index) => {
-      const x = index * step;
-      const y = h - (value / max) * (h - 2) - 1;
-      return `${index === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(" ");
+  const paths: string[] = [];
+  let path = "";
+  points.forEach((value, index) => {
+    if (value == null) {
+      if (path) paths.push(path);
+      path = "";
+      return;
+    }
+    const x = index * step;
+    const y = h - (value / max) * (h - 2) - 1;
+    path += `${path ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  if (path) paths.push(path);
   return (
     <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="text-accent" aria-hidden>
-      <path d={d} fill="none" stroke="currentColor" strokeWidth="1.5" />
+      {paths.map((d) => (
+        <path key={d} d={d} fill="none" stroke="currentColor" strokeWidth="1.5" />
+      ))}
     </svg>
   );
 }
-
-const COUNTER_TYPES = new Set(["entries", "exits", "line_crossings", "objects_observed"]);
 
 export function LiveAnalyticsPanel({
   cameraIds,
@@ -74,6 +83,8 @@ export function LiveAnalyticsPanel({
   cameraEnabled,
   scopedCameraId,
   cameraFresh,
+  suppressed = false,
+  canvasRevision = 0,
 }: Props) {
   const experience = variant === "experience";
   const { token } = useAuth();
@@ -126,9 +137,10 @@ export function LiveAnalyticsPanel({
   const displayWidgets = useMemo(() => {
     if (scopedCameraId) {
       const saved = new Map(widgets.map((widget) => [widget.id, widget]));
-      return definitions
-        .filter((def) => def.enabled && def.camera_id === scopedCameraId)
-        .map((def) => saved.get(def.id) ?? { id: def.id, cameraId: def.camera_id, size: "compact" as const, windowId: "15m" as const });
+      const enabled = definitions.filter((def) => def.enabled && def.camera_id === scopedCameraId);
+      const chosen = loadCanvasMetrics(scopedCameraId);
+      const visible = chosen ? enabled.filter((def) => chosen.includes(def.id)) : enabled;
+      return visible.slice(0, 5).map((def) => saved.get(def.id) ?? { id: def.id, cameraId: def.camera_id, size: "compact" as const, windowId: "15m" as const });
     }
     if (!experience) return widgets;
     const enabledDefs = definitions.filter((def) => def.enabled);
@@ -140,7 +152,7 @@ export function LiveAnalyticsPanel({
       filled.push(saved.get(def.id) ?? { id: def.id, cameraId: def.camera_id, size: "compact", windowId: "15m" });
     }
     return filled.length > 0 ? filled : widgets.slice(0, 5);
-  }, [experience, widgets, definitions, scopedCameraId]);
+  }, [experience, widgets, definitions, scopedCameraId, canvasRevision]);
 
   const refresh = useCallback(async () => {
     if (!token || displayWidgets.length === 0) return;
@@ -154,32 +166,16 @@ export function LiveAnalyticsPanel({
           next[widget.id] = { value: "—", updatedAt: null, unavailable: true };
           return;
         }
-        const from = new Date(now - alertWindowMs(widget.windowId)).toISOString();
-        const filters = {
-          scope: "production" as const,
-          camera_id: def.camera_id,
-          ...(def.metric_type === "occupancy_current"
-            ? {}
-            : { from, to: new Date(now).toISOString() }),
-          ...filtersForDefinition(def),
-        };
         try {
-          const summary = await api.metrics.summary(token, filters);
-          const shown = valueFromSummary(def, summary);
-          let trend: number[] | undefined;
-          if (COUNTER_TYPES.has(def.metric_type)) {
-            const series: MetricsTimeseries | null = await api.metrics
-              .timeseries(token, engineMetricType(def) as MetricType, "hour", filters)
-              .catch(() => null);
-            const points = series?.points?.map((point) => point.value) ?? [];
-            if (points.length > 1) trend = points;
-          }
-          const unit = metricTypeConfig(def.metric_type).label;
+          const reading: MetricReading = await api.metrics.reading(token, def.id, windowToPreset(widget.windowId));
+          const trend = reading.series.map((point) => point.value);
           next[widget.id] = {
-            value: shown.value,
-            unit,
+            value: formatMetricValue(reading),
+            unit: WINDOW_LABELS[reading.window] ?? reading.window,
             updatedAt: new Date(now).toISOString(),
-            trend,
+            trend: trend.filter((value) => value != null).length > 1 ? trend : undefined,
+            unavailable: reading.value == null,
+            partial: reading.partial || reading.availability === "partial_coverage",
           };
         } catch {
           next[widget.id] = { value: "—", updatedAt: null, unavailable: true };
@@ -191,7 +187,7 @@ export function LiveAnalyticsPanel({
 
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 20_000);
+    const timer = window.setInterval(() => void refresh(), 5_000);
     return () => window.clearInterval(timer);
   }, [refresh]);
 
@@ -253,54 +249,11 @@ export function LiveAnalyticsPanel({
   const configureHref = cameraIds[0] ? opsHref(cameraIds[0], "activity") : "/cameras";
 
   if (scopedCameraId) {
-    if (!ready) return null;
+    if (!ready || suppressed) return null;
+    const chosen = loadCanvasMetrics(scopedCameraId);
+    if (chosen && chosen.length === 0) return null;
     const frameClass = "x2-analytics flex h-[128px] min-w-0 flex-col";
-    if (displayWidgets.length === 0) {
-      const historical = cameraEnabled?.(scopedCameraId) === false;
-      const cards: { key: string; title: string; value: number | null; note: string }[] = [
-        { key: "people", title: t("x2PeopleNow"), value: scene?.people ?? null, note: scene?.people == null ? t("x2MetricMissing") : t("x2Now") },
-        { key: "vehicles", title: t("x2VehiclesNow"), value: scene?.vehicles ?? null, note: scene?.vehicles == null ? t("x2MetricMissing") : t("x2Now") },
-        {
-          key: "entries",
-          title: t("x2ZoneEntries"),
-          value: scene?.entries ?? null,
-          note: scene?.entries == null ? t("x2MetricMissing") : historical ? t("x2HistoricalMetric") : `${t("liWindow15")} · ${t("x2MetricFresh")}`,
-        },
-        {
-          key: "crossings",
-          title: t("x2LineCrossings"),
-          value: scene?.crossings ?? null,
-          note: scene?.crossings == null ? t("x2MetricMissing") : historical ? t("x2HistoricalMetric") : `${t("liWindow15")} · ${t("x2MetricFresh")}`,
-        },
-        {
-          key: "objects",
-          title: t("x2UniqueObjects"),
-          value: scene?.objects ?? null,
-          note: scene?.objects == null ? t("x2MetricMissing") : historical ? t("x2HistoricalMetric") : `${t("liWindow15")} · ${t("x2MetricFresh")}`,
-        },
-      ];
-      return (
-        <section className={frameClass} data-testid="live-analytics" data-camera-id={scopedCameraId} dir="rtl">
-          <ul className="flex h-full min-w-0 gap-3 overflow-x-auto">
-            {cards.map((card) => (
-              <li
-                key={card.key}
-                data-testid="analytics-widget"
-                className="flex min-w-[160px] flex-1 flex-col justify-center rounded-[12px] bg-[#141718]/92 px-4"
-              >
-                <p className="truncate text-[13px] text-ink-muted">{card.title}</p>
-                <p className={`mt-1 text-[32px] font-semibold tabular-nums leading-none ${card.value == null ? "text-ink-faint" : "text-ink"}`}>
-                  {card.value == null ? "—" : card.value}
-                </p>
-                <p className={`mt-1.5 truncate text-[12px] ${historical && card.key !== "people" && card.key !== "vehicles" ? "text-[#EAA044]" : "text-ink-faint"}`}>
-                  {card.note}
-                </p>
-              </li>
-            ))}
-          </ul>
-        </section>
-      );
-    }
+    if (displayWidgets.length === 0) return null;
     return (
       <section
         className={frameClass}
@@ -317,16 +270,16 @@ export function LiveAnalyticsPanel({
             const historical = def ? cameraEnabled?.(def.camera_id) === false : false;
             const fresh = def ? cameraFresh?.(def.camera_id) !== false : false;
             const missing = !shown || shown.unavailable;
-            const stale = Boolean(def && def.metric_type === "occupancy_current" && !historical && !fresh);
+            const stale = Boolean(def && !historical && !fresh && ["occupancy_current", "camera_objects_current", "dwell_active", "dwell_active_over"].includes(def.metric_type));
             const note = missing
               ? t("x2MetricMissing")
               : historical
                 ? t("x2HistoricalMetric")
                 : stale
                   ? t("x2MetricStale")
-                  : def?.metric_type === "occupancy_current"
-                    ? `${t("x2Now")} · ${t("x2MetricFresh")}`
-                    : `${windowLabel} · ${t("x2MetricFresh")}`;
+                  : shown?.partial
+                    ? `${windowLabel} · כיסוי חלקי`
+                    : `${shown?.unit ?? windowLabel} · ${t("x2MetricFresh")}`;
             return (
               <li
                 key={widget.id}
@@ -369,7 +322,7 @@ export function LiveAnalyticsPanel({
                   {missing ? "—" : shown.value}
                 </p>
                 <div className="mt-1.5 flex items-end justify-between gap-3">
-                  <p className={`truncate text-[12px] ${historical || stale ? "text-[#EAA044]" : "text-ink-faint"}`}>{note}</p>
+                  <p className={`truncate text-[12px] ${historical || stale || shown?.partial ? "text-[#EAA044]" : "text-ink-faint"}`}>{note}</p>
                   {shown?.trend ? <Spark points={shown.trend} /> : null}
                 </div>
               </li>

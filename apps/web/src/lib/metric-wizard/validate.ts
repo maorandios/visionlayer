@@ -7,7 +7,7 @@ export function metricWizardErrors(state: MetricWizardState): string[] {
     errors.push("בחרו מה למדוד");
     return errors;
   }
-  if (!state.objectType) {
+  if (!state.objectType && state.metricType && !state.metricType.startsWith("alerts_")) {
     errors.push("בחרו סוג אובייקט");
     return errors;
   }
@@ -31,6 +31,9 @@ export function metricWizardErrors(state: MetricWizardState): string[] {
     if (!state.zoneId) errors.push("בחרו או צרו אזור");
   } else if (cfg.spatial === "optional_zone") {
     if (state.scopeType === "zone" && !state.zoneId) errors.push("בחרו או צרו אזור");
+  } else if (cfg.spatial === "flexible") {
+    if (state.scopeType === "zone" && !state.zoneId) errors.push("בחרו או צרו אזור");
+    if (state.scopeType === "line" && !state.lineId) errors.push("בחרו או צרו קו");
   }
 
   if (!state.name.trim()) errors.push("תנו למדד שם");
@@ -39,7 +42,7 @@ export function metricWizardErrors(state: MetricWizardState): string[] {
 
 export function canAdvance(step: string, state: MetricWizardState): boolean {
   if (step === "type") return !!state.metricType;
-  if (step === "object") return !!state.objectType;
+  if (step === "object") return !!state.objectType || Boolean(state.metricType?.startsWith("alerts_"));
   if (step === "place") {
     const cfg = state.metricType ? metricTypeConfig(state.metricType) : null;
     if (!cfg) return false;
@@ -51,6 +54,12 @@ export function canAdvance(step: string, state: MetricWizardState): boolean {
     if (cfg.spatial === "zone") return !!state.zoneId;
     if (cfg.spatial === "optional_zone") {
       return state.scopeType === "camera" || !!state.zoneId;
+    }
+    if (cfg.spatial === "camera") return true;
+    if (cfg.spatial === "flexible") {
+      if (state.scopeType === "zone") return !!state.zoneId;
+      if (state.scopeType === "line") return !!state.lineId;
+      return true;
     }
   }
   if (step === "settings") return true;

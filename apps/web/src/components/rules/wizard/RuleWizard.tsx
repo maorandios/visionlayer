@@ -385,9 +385,9 @@ export function RuleWizard({
   }
 
   const title = mode === "edit" ? "עריכת חוק" : "חוק אבטחה חדש";
-  const cameraLabel = state.cameraId ? names.cameraName(state.cameraId) : null;
+  const cameraLabel = state.cameraId ? names.cameraName?.(state.cameraId) ?? null : null;
   const isReview = step === "review";
-  const StepBody = isReview ? null : STEP_COMPONENT[step as Exclude<StepId, "review">];
+  const StepBody = isReview ? null : STEP_COMPONENT[step] ?? null;
   const previewAvailable = previewRule(state) != null;
 
   return (

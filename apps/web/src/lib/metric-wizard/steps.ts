@@ -6,7 +6,7 @@ export function computeMetricSteps(state: MetricWizardState): MetricWizardStep[]
   const cfg = metricTypeConfig(state.metricType);
   const steps: MetricWizardStep[] = ["type", "object"];
 
-  if (cfg.spatial === "line" || cfg.spatial === "zone" || cfg.spatial === "optional_zone") {
+  if (cfg.spatial === "line" || cfg.spatial === "zone" || cfg.spatial === "optional_zone" || cfg.spatial === "flexible") {
     steps.push("place");
   }
 
@@ -36,6 +36,16 @@ export function applyMetricTypeDefaults(
     scopeType = "zone";
     lineId = null;
     direction = null;
+  } else if (cfg.spatial === "camera") {
+    scopeType = "camera";
+    zoneId = null;
+    lineId = null;
+    direction = null;
+  } else if (cfg.spatial === "flexible") {
+    scopeType = "camera";
+    zoneId = null;
+    lineId = null;
+    direction = "any";
   } else {
     // optional_zone — default full FOV
     scopeType = "camera";

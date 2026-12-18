@@ -83,6 +83,17 @@ async def create_line(
         created_at=datetime.now(UTC),
     )
     db.add(line)
+    from app.domain.metrics.geometry_versions import ensure_revision_snapshot
+
+    await ensure_revision_snapshot(
+        db,
+        kind="line",
+        geometry_id=line.id,
+        camera_id=line.camera_id,
+        name=line.name,
+        points=list(line.points_json or []),
+        revision=1,
+    )
     await db.commit()
     await db.refresh(line)
     return _to_response(line)
@@ -115,7 +126,29 @@ async def update_line(
     if body.points is not None:
         if len(body.points) != 2:
             raise ValidationAppError("קו דורש בדיוק שתי נקודות")
-        line.points_json = body.points
+        if list(body.points) != list(line.points_json or []):
+            from app.domain.metrics.geometry_versions import ensure_revision_snapshot
+
+            await ensure_revision_snapshot(
+                db,
+                kind="line",
+                geometry_id=line.id,
+                camera_id=line.camera_id,
+                name=line.name,
+                points=list(line.points_json or []),
+                revision=int(line.revision or 1),
+            )
+            line.points_json = body.points
+            line.revision = int(line.revision or 1) + 1
+            await ensure_revision_snapshot(
+                db,
+                kind="line",
+                geometry_id=line.id,
+                camera_id=line.camera_id,
+                name=line.name,
+                points=list(line.points_json or []),
+                revision=int(line.revision),
+            )
     if body.direction is not None:
         line.direction = body.direction
     if body.label_a_to_b is not None:

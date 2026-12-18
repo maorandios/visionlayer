@@ -6,6 +6,7 @@
  * No point numbers, side names, or A/B labels.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useSnapshotUrl } from "@/components/rules/wizard/CameraSnapshot";
 import { Button } from "@/components/ui/Button";
 import { api } from "@/lib/api";
@@ -20,7 +21,8 @@ import {
   toPixels,
 } from "@/lib/line-direction";
 import type { MetricDirection } from "@/lib/metric-wizard/types";
-import { pixelToNormalized, type Point } from "@/lib/polygon";
+import { useGeometryHost } from "@/components/experience/geometry-host";
+import { clientToViewBoxPoint, pixelToNormalized, type Point } from "@/lib/polygon";
 import type { Line } from "@/lib/types";
 import { OBJECT_TYPE_LABELS, type VisionObjectType } from "@/lib/vision-capabilities";
 import { useAuth } from "@/providers/AuthProvider";
@@ -110,6 +112,7 @@ export function LineMetricSetup({
   const [error, setError] = useState<string | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+  const host = useGeometryHost();
 
   const a = points[0];
   const b = points[1];
@@ -167,15 +170,19 @@ export function LineMetricSetup({
       if (points.length >= 2) return;
       const svg = svgRef.current;
       if (!svg) return;
-      const rect = svg.getBoundingClientRect();
-      const next = [
-        ...points,
-        pixelToNormalized(clientX - rect.left, clientY - rect.top, rect.width, rect.height),
-      ];
+      const nextPoint = host
+        ? clientToViewBoxPoint(svg, clientX, clientY, W, H)
+        : pixelToNormalized(
+            clientX - svg.getBoundingClientRect().left,
+            clientY - svg.getBoundingClientRect().top,
+            svg.getBoundingClientRect().width,
+            svg.getBoundingClientRect().height,
+          );
+      const next = [...points, nextPoint];
       setPoints(next);
       setLineId(null); // new geometry — not an existing line until saved
     },
-    [points],
+    [host, points],
   );
 
   function redraw() {
@@ -328,20 +335,23 @@ export function LineMetricSetup({
 
       {phase !== "choose_source" ? (
         <>
-          <div className="relative overflow-hidden rounded-lg border border-border bg-muted" dir="ltr">
+          {(() => {
+            const canvas = (
+          <div className={host ? "absolute inset-0" : "relative overflow-hidden rounded-lg border border-border bg-muted"} dir="ltr">
             <svg
               ref={svgRef}
               viewBox={`0 0 ${W} ${H}`}
-              className="aspect-video w-full touch-none bg-canvas"
+              preserveAspectRatio={host ? "xMidYMid meet" : undefined}
+              className={host ? "h-full w-full touch-none" : "aspect-video w-full touch-none bg-canvas"}
               data-testid="line-metric-canvas"
               onPointerDown={(e) => {
                 if (phase !== "drawing" || dragIndex !== null || points.length >= 2) return;
                 addPoint(e.clientX, e.clientY);
               }}
             >
-              {bg ? (
+              {bg && !host ? (
                 <image href={bg} x={0} y={0} width={W} height={H} preserveAspectRatio="xMidYMid slice" />
-              ) : (
+              ) : host ? null : (
                 <rect width={W} height={H} fill="#0a0c10" />
               )}
 
@@ -381,14 +391,15 @@ export function LineMetricSetup({
                         if (dragIndex !== i || phase !== "drawing") return;
                         const svg = svgRef.current;
                         if (!svg) return;
-                        const rect = svg.getBoundingClientRect();
                         const next = [...points];
-                        next[i] = pixelToNormalized(
-                          e.clientX - rect.left,
-                          e.clientY - rect.top,
-                          rect.width,
-                          rect.height,
-                        );
+                        next[i] = host
+                          ? clientToViewBoxPoint(svg, e.clientX, e.clientY, W, H)
+                          : pixelToNormalized(
+                              e.clientX - svg.getBoundingClientRect().left,
+                              e.clientY - svg.getBoundingClientRect().top,
+                              svg.getBoundingClientRect().width,
+                              svg.getBoundingClientRect().height,
+                            );
                         setPoints(next);
                       }}
                       onPointerUp={() => setDragIndex(null)}
@@ -469,6 +480,9 @@ export function LineMetricSetup({
                 : null}
             </svg>
           </div>
+            );
+            return host ? createPortal(canvas, host) : canvas;
+          })()}
 
           {phase === "crossing_mode" ? (
             <div className="flex gap-1 rounded-lg border border-border bg-black/20 p-1" data-testid="crossing-mode-toggle">

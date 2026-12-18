@@ -35,7 +35,7 @@ describe("vision capabilities", () => {
     expect(VEHICLE_CLASSES).toEqual(["car", "truck", "bus", "motorcycle", "bicycle"]);
   });
 
-  it("lists the eight V1 metric types", () => {
+  it("lists the analytics metric types", () => {
     expect(METRIC_TYPES.map((m) => m.id)).toEqual([
       "entries",
       "exits",
@@ -45,6 +45,21 @@ describe("vision capabilities", () => {
       "dwell_avg",
       "dwell_max",
       "objects_observed",
+      "zone_entries",
+      "zone_exits",
+      "occupancy_avg",
+      "dwell_completed_over",
+      "movement_rate",
+      "alerts_total",
+      "camera_objects_current",
+      "occupancy_above",
+      "dwell_active",
+      "dwell_active_over",
+      "activity_by_bucket",
+      "peak_activity_period",
+      "period_comparison",
+      "alerts_by_severity",
+      "alerts_by_rule",
     ]);
   });
 });

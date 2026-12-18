@@ -83,6 +83,7 @@ export function triggerKind(rule: Rule): TriggerKind {
 export function objectLabel(classes: string[] | undefined): string {
   const list = classes ?? [];
   const id = objectForClasses(list);
+  if (id === "both") return "אנשים ורכבים";
   if (id) return OBJECT_BY_ID[id].label;
   return list.map((c) => objectClassHe(c)).join(" / ") || "אובייקט";
 }
@@ -90,6 +91,7 @@ export function objectLabel(classes: string[] | undefined): string {
 export function objectPlural(classes: string[] | undefined): string {
   const list = classes ?? [];
   const id = objectForClasses(list);
+  if (id === "both") return "אנשים ורכבים";
   if (id) return OBJECT_BY_ID[id].plural;
   const map: Record<string, string> = {
     person: "אנשים",

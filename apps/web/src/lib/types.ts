@@ -273,6 +273,7 @@ export type MetricFilters = {
   line_id?: string;
   object_class?: string;
   direction?: string;
+  window?: string;
 };
 
 export type MetricsSummary = {
@@ -295,8 +296,17 @@ export type MetricsSummary = {
     peak: number;
     peak_at: string | null;
     updated_at: string | null;
+    valid?: boolean;
+    last_known?: number | null;
   }[];
   peak_occupancy: number;
+  occupancy_avg?: number | null;
+  quality?: {
+    resolution: string;
+    availability: string;
+    limitations: string[];
+    coverage_ratio: number | null;
+  } | null;
   by_class: {
     object_class: string;
     unique_objects: number;

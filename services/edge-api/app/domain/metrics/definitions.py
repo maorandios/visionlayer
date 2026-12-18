@@ -52,21 +52,49 @@ def validate_definition_payload(
     zone_id: str | None,
     line_id: str | None,
     direction: str | None,
+    params: dict[str, Any] | None = None,
 ) -> list[str]:
     """Return Hebrew validation errors (empty = valid)."""
+    from app.domain.metrics.catalog import SELECTABLE_IDS
+
     errors: list[str] = []
-    if not is_supported_metric_type(metric_type):
+    if not is_supported_metric_type(metric_type) or metric_type not in SELECTABLE_IDS:
         errors.append("סוג מדד לא נתמך")
         return errors
-    if not is_supported_object_type(object_type):
+    if metric_type.startswith("alerts_"):
+        if object_type not in {"any", "person", "vehicle", "car", "truck", "bus", "motorcycle", "bicycle"}:
+            errors.append("סוג אובייקט לא נתמך")
+            return errors
+    elif not is_supported_object_type(object_type) and object_type != "any":
         errors.append("סוג אובייקט לא נתמך")
         return errors
 
     req = METRIC_REQUIREMENTS[metric_type]
     spatial = req["spatial"]
     dir_req = req["direction"]
+    params = params or {}
+    if metric_type in {"occupancy_above", "dwell_completed_over", "dwell_active_over"}:
+        raw = params.get("threshold_seconds", params.get("threshold"))
+        try:
+            threshold = float(raw)
+        except (TypeError, ValueError):
+            threshold = 0
+        if threshold <= 0:
+            errors.append("נדרש סף חיובי")
 
-    if spatial == "line":
+    if spatial == "camera":
+        if scope_type != "camera" or zone_id or line_id:
+            errors.append("מדד זה נמדד על כל המצלמה")
+    elif spatial == "flexible":
+        if line_id and zone_id:
+            errors.append("בחרו אזור או קו, לא את שניהם")
+        elif line_id and scope_type != "line":
+            errors.append("ההיקף חייב להיות קו")
+        elif zone_id and scope_type != "zone":
+            errors.append("ההיקף חייב להיות אזור")
+        elif not line_id and not zone_id and scope_type != "camera":
+            errors.append("ההיקף חייב להיות מצלמה, אזור או קו")
+    elif spatial == "line":
         if not line_id:
             errors.append("נדרש קו למדד זה")
         if scope_type != "line":
@@ -157,4 +185,19 @@ def engine_query_hint(metric_type: str) -> dict[str, Any]:
 
 
 def build_object_classes(object_type: str) -> list[str]:
+    if object_type == "any":
+        return []
     return resolve_object_classes(object_type)
+
+
+THRESHOLD_TYPES = frozenset({"occupancy_above", "dwell_completed_over", "dwell_active_over"})
+
+
+def threshold_from_params(params: dict[str, Any] | None) -> float | None:
+    params = params or {}
+    raw = params.get("threshold_seconds", params.get("threshold"))
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None

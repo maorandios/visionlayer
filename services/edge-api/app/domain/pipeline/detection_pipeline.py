@@ -273,7 +273,12 @@ class DetectionPipeline:
         async with self._session_factory() as session:
             assert isinstance(session, AsyncSession)
             camera = await session.get(Camera, camera_id)
-            if camera is None or not camera.enabled:
+            if camera is None:
+                return []
+            # Video Lab cameras stay disabled as live sources. Isolated analysis still
+            # records metrics and rule matches for that run. Production live analysis
+            # continues to skip a disabled camera.
+            if not camera.enabled and metrics_scope != "video_lab":
                 return []
 
             zones_result = await session.execute(select(Zone).where(Zone.camera_id == camera_id))
@@ -1011,6 +1016,14 @@ class DetectionPipeline:
                         observations=observations,
                         ctx=metrics_ctx,
                     )
+                    if last_at is not None:
+                        await self.metrics.note_analysis(
+                            session,
+                            camera_id=camera_id,
+                            at=last_at,
+                            ctx=metrics_ctx,
+                            available=True,
+                        )
                 except Exception:  # metrics must never break event creation
                     logger.exception(
                         "metrics_ingest_failed camera=%s scope=%s", camera_id, metrics_scope
@@ -1199,6 +1212,14 @@ class DetectionPipeline:
                     spatial_events=all_spatial,
                     observations=[],
                     ctx=metrics_ctx,
+                )
+                await self.metrics.note_analysis(
+                    session,
+                    camera_id=camera_id,
+                    at=now,
+                    ctx=metrics_ctx,
+                    available=False,
+                    reason="stream_finalized",
                 )
             except Exception:
                 logger.exception("finalize_stream_metrics_failed camera=%s", camera_id)

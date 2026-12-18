@@ -9,7 +9,7 @@ Design notes
   event (same occurrence_id) is a no-op → idempotent.
 * Samples are keyed by ``sample_key`` (scope, run, metric, dims, bucket, bucket_start)
   and accumulate ``value`` / ``count`` / ``sum`` / ``min`` / ``max``.
-* Buckets: ``hour`` and ``day`` are written now; the schema allows ``week``/``month``.
+* Buckets: ``minute``, ``hour`` and ``day`` are written now; the schema allows ``week``/``month``.
 * Bucket boundaries follow the configured local timezone (default Asia/Jerusalem),
   stored as aware UTC instants.
 * ``scope`` isolates test data: Video Lab writes ``video_lab`` + ``analysis_run_id`` so
@@ -29,14 +29,26 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.adapters.models import MetricLedger, MetricSample, MetricState
+from app.adapters.models import (
+    Line,
+    MetricCoverageInterval,
+    MetricDwellSession,
+    MetricLedger,
+    MetricOccupancySegment,
+    MetricSample,
+    MetricState,
+    Zone,
+)
 from app.domain.spatial import SpatialEvent
 from app.domain.vision_capabilities import VEHICLE_CLASSES
 
 SCOPE_PRODUCTION = "production"
 SCOPE_VIDEO_LAB = "video_lab"
 
-BUCKETS: tuple[str, ...] = ("hour", "day")
+BUCKETS: tuple[str, ...] = ("minute", "hour", "day")
+
+# A gap longer than this is treated as analysis downtime. Occupancy is not extended across it.
+MAX_OCCUPANCY_GAP_SEC = 15.0
 
 METRIC_ZONE_ENTRIES = "zone_entries"
 METRIC_ZONE_EXITS = "zone_exits"
@@ -44,6 +56,7 @@ METRIC_LINE_CROSSINGS = "line_crossings"
 METRIC_UNIQUE_OBJECTS = "unique_objects"
 METRIC_DWELL = "dwell"  # count = sessions, sum_value = total seconds, max_value = longest
 METRIC_OCCUPANCY_PEAK = "occupancy_peak"  # max_value = peak occupancy, peak_at = when
+METRIC_OCCUPANCY_INTEGRAL = "occupancy_integral"  # sum_value = occupancy*seconds, count = seconds
 
 ALL_METRIC_TYPES: tuple[str, ...] = (
     METRIC_ZONE_ENTRIES,
@@ -52,6 +65,7 @@ ALL_METRIC_TYPES: tuple[str, ...] = (
     METRIC_UNIQUE_OBJECTS,
     METRIC_DWELL,
     METRIC_OCCUPANCY_PEAK,
+    METRIC_OCCUPANCY_INTEGRAL,
 )
 
 _LEDGER_CACHE_MAX = 50_000
@@ -106,6 +120,7 @@ class _SampleRef:
     line_id: str | None
     object_class: str | None
     direction: str | None
+    geometry_revision: int | None
     bucket: str
     bucket_start: datetime
     delta: _Delta = field(default_factory=_Delta)
@@ -123,6 +138,7 @@ class _SampleRef:
                 self.line_id or "-",
                 self.object_class or "-",
                 self.direction or "-",
+                str(self.geometry_revision) if self.geometry_revision is not None else "-",
                 self.bucket,
                 self.bucket_start.isoformat(),
             ]
@@ -132,18 +148,34 @@ class _SampleRef:
 @dataclass(slots=True)
 class OccupancyState:
     active: dict[str, str] = field(default_factory=dict)  # track_id -> object_class
+    entered_at: dict[str, str] = field(default_factory=dict)  # track_id -> iso
     current: int = 0
     peak: int = 0
     peak_at: str | None = None
     updated_at: str | None = None
+    accrued_until: str | None = None
+    segment_started_at: str | None = None
+    geometry_revision: int | None = None
+    valid: bool = True
+
+    def counts(self) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for cls in self.active.values():
+            out[cls] = out.get(cls, 0) + 1
+        return out
 
     def to_json(self) -> dict[str, Any]:
         return {
             "active": dict(self.active),
+            "entered_at": dict(self.entered_at),
             "current": self.current,
             "peak": self.peak,
             "peak_at": self.peak_at,
             "updated_at": self.updated_at,
+            "accrued_until": self.accrued_until,
+            "segment_started_at": self.segment_started_at,
+            "geometry_revision": self.geometry_revision,
+            "valid": self.valid,
         }
 
     @classmethod
@@ -151,10 +183,15 @@ class OccupancyState:
         raw = raw or {}
         return cls(
             active={str(k): str(v) for k, v in dict(raw.get("active") or {}).items()},
+            entered_at={str(k): str(v) for k, v in dict(raw.get("entered_at") or {}).items()},
             current=int(raw.get("current") or 0),
             peak=int(raw.get("peak") or 0),
             peak_at=raw.get("peak_at"),
             updated_at=raw.get("updated_at"),
+            accrued_until=raw.get("accrued_until"),
+            segment_started_at=raw.get("segment_started_at"),
+            geometry_revision=raw.get("geometry_revision"),
+            valid=bool(raw.get("valid", True)),
         )
 
 
@@ -181,7 +218,9 @@ class MetricsEngine:
     # ------------------------------------------------------------------ buckets
     def bucket_start(self, ts: datetime, bucket: str) -> datetime:
         local = _aware(ts).astimezone(self._tz)
-        if bucket == "hour":
+        if bucket == "minute":
+            start = local.replace(second=0, microsecond=0)
+        elif bucket == "hour":
             start = local.replace(minute=0, second=0, microsecond=0)
         elif bucket == "day":
             start = local.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -264,19 +303,37 @@ class MetricsEngine:
         samples: dict[str, _SampleRef] = {}
         states: dict[str, OccupancyState] = {}
 
-        def ref(metric: str, at: datetime, **dims: str | None) -> list[_SampleRef]:
+        revision_cache: dict[str, int | None] = {}
+
+        async def revision_for(zone_id: str | None, line_id: str | None) -> int | None:
+            key = f"z:{zone_id}" if zone_id else f"l:{line_id}" if line_id else ""
+            if not key:
+                return None
+            if key not in revision_cache:
+                if zone_id:
+                    zone = await session.get(Zone, zone_id)
+                    revision_cache[key] = int(zone.revision or 1) if zone is not None else None
+                else:
+                    line = await session.get(Line, line_id)
+                    revision_cache[key] = int(line.revision or 1) if line is not None else None
+            return revision_cache[key]
+
+        def ref(metric: str, at: datetime, **dims: str | int | None) -> list[_SampleRef]:
             out: list[_SampleRef] = []
+            rev = dims.get("geometry_revision")
+            rev_i = int(rev) if isinstance(rev, int) else None
             for bucket in BUCKETS:
                 r = _SampleRef(
                     scope=ctx.scope,
                     analysis_run_id=ctx.analysis_run_id,
                     metric_type=metric,
                     site_id=ctx.site_id,
-                    camera_id=dims.get("camera_id"),
-                    zone_id=dims.get("zone_id"),
-                    line_id=dims.get("line_id"),
-                    object_class=dims.get("object_class"),
-                    direction=dims.get("direction"),
+                    camera_id=dims.get("camera_id") if isinstance(dims.get("camera_id"), str) or dims.get("camera_id") is None else str(dims.get("camera_id")),
+                    zone_id=dims.get("zone_id") if isinstance(dims.get("zone_id"), str) or dims.get("zone_id") is None else str(dims.get("zone_id")),
+                    line_id=dims.get("line_id") if isinstance(dims.get("line_id"), str) or dims.get("line_id") is None else str(dims.get("line_id")),
+                    object_class=dims.get("object_class") if isinstance(dims.get("object_class"), str) or dims.get("object_class") is None else str(dims.get("object_class")),
+                    direction=dims.get("direction") if isinstance(dims.get("direction"), str) or dims.get("direction") is None else str(dims.get("direction")),
+                    geometry_revision=rev_i,
                     bucket=bucket,
                     bucket_start=self.bucket_start(at, bucket),
                 )
@@ -314,6 +371,7 @@ class MetricsEngine:
                 continue
             at = _aware(ev.timestamp)
             if ev.kind in {"zone_enter", "appeared_inside"} and ev.zone_id:
+                rev = await revision_for(ev.zone_id, None)
                 if ev.kind == "zone_enter":
                     for r in ref(
                         METRIC_ZONE_ENTRIES,
@@ -321,38 +379,87 @@ class MetricsEngine:
                         camera_id=ev.camera_id,
                         zone_id=ev.zone_id,
                         object_class=ev.object_class,
+                        geometry_revision=rev,
                     ):
                         r.delta.add(value=1, count=1)
                 st = await occupancy(ev.camera_id, ev.zone_id)
+                await self._close_occupancy_until(session, ctx, ev.camera_id, ev.zone_id, st, at, samples)
                 st.active[str(ev.track_id)] = ev.object_class
+                st.entered_at[str(ev.track_id)] = at.isoformat()
                 st.current = len(st.active)
                 st.updated_at = at.isoformat()
+                st.geometry_revision = rev
+                st.segment_started_at = at.isoformat()
+                st.accrued_until = at.isoformat()
+                st.valid = True
                 if st.current > st.peak:
                     st.peak = st.current
                     st.peak_at = at.isoformat()
-                for r in ref(METRIC_OCCUPANCY_PEAK, at, camera_id=ev.camera_id, zone_id=ev.zone_id):
+                for r in ref(
+                    METRIC_OCCUPANCY_PEAK, at, camera_id=ev.camera_id, zone_id=ev.zone_id, geometry_revision=rev
+                ):
                     r.delta.add(sample=float(st.current), at=at)
             elif ev.kind == "zone_exit" and ev.zone_id:
+                rev = await revision_for(ev.zone_id, None)
                 for r in ref(
-                    METRIC_ZONE_EXITS, at, camera_id=ev.camera_id, zone_id=ev.zone_id, object_class=ev.object_class
+                    METRIC_ZONE_EXITS,
+                    at,
+                    camera_id=ev.camera_id,
+                    zone_id=ev.zone_id,
+                    object_class=ev.object_class,
+                    geometry_revision=rev,
                 ):
                     r.delta.add(value=1, count=1)
                 duration = float(ev.duration_seconds or 0.0)
                 for r in ref(
-                    METRIC_DWELL, at, camera_id=ev.camera_id, zone_id=ev.zone_id, object_class=ev.object_class
+                    METRIC_DWELL,
+                    at,
+                    camera_id=ev.camera_id,
+                    zone_id=ev.zone_id,
+                    object_class=ev.object_class,
+                    geometry_revision=rev,
                 ):
                     r.delta.add(value=duration, count=1, sample=duration, at=at)
+                session.add(
+                    MetricDwellSession(
+                        id=f"dws_{uuid.uuid4().hex[:16]}",
+                        source_key=key,
+                        scope=ctx.scope,
+                        analysis_run_id=ctx.analysis_run_id,
+                        camera_id=ev.camera_id,
+                        zone_id=ev.zone_id,
+                        object_class=ev.object_class,
+                        geometry_revision=rev,
+                        ended_at=at,
+                        duration_seconds=duration,
+                        completed=True,
+                    )
+                )
                 st = await occupancy(ev.camera_id, ev.zone_id)
+                await self._close_occupancy_until(session, ctx, ev.camera_id, ev.zone_id, st, at, samples)
                 st.active.pop(str(ev.track_id), None)
+                st.entered_at.pop(str(ev.track_id), None)
                 st.current = len(st.active)
                 st.updated_at = at.isoformat()
+                st.geometry_revision = rev
+                st.segment_started_at = at.isoformat()
+                st.accrued_until = at.isoformat()
+                st.valid = True
             elif ev.kind == "track_lost" and ev.zone_id:
                 # Observation gap / stale track — drop occupancy only; not a physical exit.
+                rev = await revision_for(ev.zone_id, None)
                 st = await occupancy(ev.camera_id, ev.zone_id)
+                await self._close_occupancy_until(session, ctx, ev.camera_id, ev.zone_id, st, at, samples)
                 st.active.pop(str(ev.track_id), None)
+                st.entered_at.pop(str(ev.track_id), None)
                 st.current = len(st.active)
                 st.updated_at = at.isoformat()
+                st.geometry_revision = rev
+                st.segment_started_at = at.isoformat()
+                st.accrued_until = at.isoformat()
+                st.valid = True
             elif ev.kind == "line_cross" and ev.line_id:
+                rev = await revision_for(None, ev.line_id)
                 for r in ref(
                     METRIC_LINE_CROSSINGS,
                     at,
@@ -360,6 +467,7 @@ class MetricsEngine:
                     line_id=ev.line_id,
                     object_class=ev.object_class,
                     direction=ev.direction or "any",
+                    geometry_revision=rev,
                 ):
                     r.delta.add(value=1, count=1)
             else:
@@ -402,6 +510,7 @@ class MetricsEngine:
                     line_id=r.line_id,
                     object_class=r.object_class,
                     direction=r.direction,
+                    geometry_revision=r.geometry_revision,
                     bucket=r.bucket,
                     bucket_start=r.bucket_start,
                     value=0.0,
@@ -443,6 +552,230 @@ class MetricsEngine:
             else:
                 row.value_json = st.to_json()
                 row.updated_at = datetime.now(UTC)
+
+    def _parse_iso(self, raw: str | None) -> datetime | None:
+        if not raw:
+            return None
+        try:
+            dt = datetime.fromisoformat(raw)
+        except ValueError:
+            return None
+        return _aware(dt)
+
+    async def _close_occupancy_until(
+        self,
+        session: AsyncSession,
+        ctx: MetricsContext,
+        camera_id: str,
+        zone_id: str,
+        st: OccupancyState,
+        at: datetime,
+        samples: dict[str, _SampleRef],
+    ) -> None:
+        """Accrue the occupancy that was valid until ``at``. Gaps beyond the heartbeat are downtime."""
+        started = self._parse_iso(st.segment_started_at) or self._parse_iso(st.accrued_until)
+        if started is None or at <= started:
+            return
+        gap = (at - started).total_seconds()
+        if gap > MAX_OCCUPANCY_GAP_SEC:
+            # Do not extend the last known occupancy across a disconnected period.
+            st.segment_started_at = None
+            st.accrued_until = None
+            return
+        self._accrue_interval(ctx, camera_id, zone_id, st, started, at, samples)
+        session.add(
+            MetricOccupancySegment(
+                id=f"ocs_{uuid.uuid4().hex[:16]}",
+                scope=ctx.scope,
+                analysis_run_id=ctx.analysis_run_id,
+                camera_id=camera_id,
+                zone_id=zone_id,
+                geometry_revision=st.geometry_revision,
+                started_at=started,
+                ended_at=at,
+                occupancy=st.current,
+                counts_json=st.counts(),
+            )
+        )
+
+    def _accrue_interval(
+        self,
+        ctx: MetricsContext,
+        camera_id: str,
+        zone_id: str,
+        st: OccupancyState,
+        start: datetime,
+        end: datetime,
+        samples: dict[str, _SampleRef],
+    ) -> None:
+        cursor = start
+        while cursor < end:
+            minute_end = self.bucket_start(cursor, "minute") + timedelta(minutes=1)
+            slice_end = min(end, minute_end)
+            seconds = (slice_end - cursor).total_seconds()
+            if seconds > 0:
+                for bucket in BUCKETS:
+                    ref = _SampleRef(
+                        scope=ctx.scope,
+                        analysis_run_id=ctx.analysis_run_id,
+                        metric_type=METRIC_OCCUPANCY_INTEGRAL,
+                        site_id=ctx.site_id,
+                        camera_id=camera_id,
+                        zone_id=zone_id,
+                        line_id=None,
+                        object_class=None,
+                        direction=None,
+                        geometry_revision=st.geometry_revision,
+                        bucket=bucket,
+                        bucket_start=self.bucket_start(cursor, bucket),
+                    )
+                    existing = samples.get(ref.key)
+                    if existing is None:
+                        samples[ref.key] = ref
+                        existing = ref
+                    # value = covered seconds, sum_value = occupancy * seconds, max = peak occupancy.
+                    existing.delta.value += seconds
+                    existing.delta.sum_value += float(st.current) * seconds
+                    existing.delta.count += 1
+                    if existing.delta.max_value is None or float(st.current) > existing.delta.max_value:
+                        existing.delta.max_value = float(st.current)
+                        existing.delta.peak_at = cursor
+            cursor = slice_end
+
+    async def note_analysis(
+        self,
+        session: AsyncSession,
+        *,
+        camera_id: str,
+        at: datetime,
+        ctx: MetricsContext | None = None,
+        available: bool = True,
+        reason: str = "analysis",
+    ) -> None:
+        """Record analysis coverage and advance open occupancy without inventing exits."""
+        ctx = ctx or MetricsContext()
+        at = _aware(at)
+        open_row = (
+            await session.execute(
+                select(MetricCoverageInterval)
+                .where(
+                    MetricCoverageInterval.scope == ctx.scope,
+                    MetricCoverageInterval.camera_id == camera_id,
+                    MetricCoverageInterval.ended_at.is_(None),
+                    MetricCoverageInterval.analysis_run_id == ctx.analysis_run_id
+                    if ctx.analysis_run_id
+                    else MetricCoverageInterval.analysis_run_id.is_(None),
+                )
+                .order_by(MetricCoverageInterval.started_at.desc())
+            )
+        ).scalars().first()
+
+        if available:
+            if open_row is None:
+                session.add(
+                    MetricCoverageInterval(
+                        id=f"cov_{uuid.uuid4().hex[:16]}",
+                        scope=ctx.scope,
+                        analysis_run_id=ctx.analysis_run_id,
+                        camera_id=camera_id,
+                        started_at=at,
+                        ended_at=None,
+                        last_seen_at=at,
+                        reason=reason,
+                    )
+                )
+            else:
+                gap = (at - _aware(open_row.last_seen_at)).total_seconds()
+                if gap > MAX_OCCUPANCY_GAP_SEC:
+                    open_row.ended_at = _aware(open_row.last_seen_at)
+                    session.add(
+                        MetricCoverageInterval(
+                            id=f"cov_{uuid.uuid4().hex[:16]}",
+                            scope=ctx.scope,
+                            analysis_run_id=ctx.analysis_run_id,
+                            camera_id=camera_id,
+                            started_at=at,
+                            ended_at=None,
+                            last_seen_at=at,
+                            reason=reason,
+                        )
+                    )
+                else:
+                    open_row.last_seen_at = at
+            await self._advance_camera_occupancy(session, ctx, camera_id, at)
+        elif open_row is not None:
+            close_at = at if at >= _aware(open_row.last_seen_at) else _aware(open_row.last_seen_at)
+            # Close at last seen when the stop is later than the heartbeat gap.
+            if (close_at - _aware(open_row.last_seen_at)).total_seconds() > MAX_OCCUPANCY_GAP_SEC:
+                close_at = _aware(open_row.last_seen_at)
+            open_row.ended_at = close_at
+            open_row.last_seen_at = close_at
+            open_row.reason = reason
+            await self._advance_camera_occupancy(session, ctx, camera_id, close_at, close=True)
+
+    async def _advance_camera_occupancy(
+        self,
+        session: AsyncSession,
+        ctx: MetricsContext,
+        camera_id: str,
+        at: datetime,
+        *,
+        close: bool = False,
+    ) -> None:
+        rows = (
+            await session.execute(
+                select(MetricState).where(
+                    MetricState.scope == ctx.scope,
+                    MetricState.kind == "occupancy",
+                    MetricState.camera_id == camera_id,
+                    MetricState.analysis_run_id == ctx.analysis_run_id
+                    if ctx.analysis_run_id
+                    else MetricState.analysis_run_id.is_(None),
+                )
+            )
+        ).scalars().all()
+        samples: dict[str, _SampleRef] = {}
+        for row in rows:
+            st = OccupancyState.from_json(row.value_json)
+            zone_id = row.zone_id or ""
+            if not zone_id:
+                continue
+            await self._close_occupancy_until(session, ctx, camera_id, zone_id, st, at, samples)
+            if close:
+                st.segment_started_at = None
+                st.accrued_until = None
+            else:
+                st.segment_started_at = at.isoformat()
+                st.accrued_until = at.isoformat()
+                # Analysis resumed. Live occupancy is valid again; it is not rewritten as zero.
+                st.valid = True
+            row.value_json = st.to_json()
+            row.updated_at = datetime.now(UTC)
+        await self._flush_samples(session, samples)
+
+    async def close_open_coverage(self, session: AsyncSession) -> int:
+        """Service restart: close open intervals at last seen. Do not accrue across the downtime."""
+        rows = (
+            await session.execute(select(MetricCoverageInterval).where(MetricCoverageInterval.ended_at.is_(None)))
+        ).scalars().all()
+        closed = 0
+        for row in rows:
+            row.ended_at = _aware(row.last_seen_at)
+            row.reason = "service_restart"
+            closed += 1
+        states = (await session.execute(select(MetricState).where(MetricState.kind == "occupancy"))).scalars().all()
+        for row in states:
+            st = OccupancyState.from_json(row.value_json)
+            st.segment_started_at = None
+            st.accrued_until = None
+            # Track ids from before the restart are not live. Keep the last count only as history.
+            st.active = {}
+            st.entered_at = {}
+            st.current = 0
+            # Last known occupancy is historical until analysis resumes. Do not present it as live zero.
+            st.valid = False
+            row.value_json = st.to_json()
+        return closed
 
     # ------------------------------------------------------------------ reads
     async def get_occupancy(

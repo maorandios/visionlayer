@@ -26,6 +26,7 @@ from app.api.health import router as health_router
 from app.api.lines import router as lines_router
 from app.api.live import router as live_router
 from app.api.metric_definitions import router as metric_definitions_router
+from app.api.metric_preferences import router as metric_preferences_router
 from app.api.metrics import router as metrics_router
 from app.api.geometry import router as geometry_router
 from app.api.rule_test import router as rule_test_router
@@ -62,6 +63,18 @@ async def lifespan(app: FastAPI):
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        from app.domain.metrics.schema_upgrade import upgrade_analytics_schema
+
+        await conn.run_sync(upgrade_analytics_schema)
+
+    try:
+        from app.domain.metrics import MetricsEngine as _MetricsEngine
+
+        async with session_factory() as session:
+            await _MetricsEngine(timezone=settings.metrics_timezone).close_open_coverage(session)
+            await session.commit()
+    except Exception:
+        logging.getLogger(__name__).exception("metrics_coverage_close_failed")
 
     tracker = ZonePresenceTracker()
     line_tracker = LineCrossingTracker()
@@ -196,6 +209,7 @@ def create_app() -> FastAPI:
     app.include_router(events_router)
     app.include_router(metrics_router)
     app.include_router(metric_definitions_router)
+    app.include_router(metric_preferences_router)
     app.include_router(simulate_router)
     app.include_router(video_lab_router)
     app.include_router(semantic_router)

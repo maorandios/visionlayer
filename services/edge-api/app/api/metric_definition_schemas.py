@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -16,8 +16,23 @@ MetricDefType = Literal[
     "dwell_avg",
     "dwell_max",
     "objects_observed",
+    "zone_entries",
+    "zone_exits",
+    "occupancy_avg",
+    "occupancy_above",
+    "camera_objects_current",
+    "dwell_active",
+    "dwell_active_over",
+    "dwell_completed_over",
+    "movement_rate",
+    "activity_by_bucket",
+    "peak_activity_period",
+    "period_comparison",
+    "alerts_total",
+    "alerts_by_severity",
+    "alerts_by_rule",
 ]
-ObjectType = Literal["person", "vehicle", "car", "truck", "bus", "motorcycle", "bicycle"]
+ObjectType = Literal["person", "vehicle", "car", "truck", "bus", "motorcycle", "bicycle", "any"]
 ScopeType = Literal["camera", "zone", "line"]
 DirectionType = Literal["any", "a_to_b", "b_to_a"]
 
@@ -32,6 +47,8 @@ class MetricDefinitionCreate(BaseModel):
     direction: DirectionType | None = None
     enabled: bool = True
     id: str | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    display_order: int = 0
 
 
 class MetricDefinitionUpdate(BaseModel):
@@ -43,6 +60,8 @@ class MetricDefinitionUpdate(BaseModel):
     line_id: str | None = None
     direction: DirectionType | None = None
     enabled: bool | None = None
+    params: dict[str, Any] | None = None
+    display_order: int | None = None
     # Allow clearing spatial refs explicitly
     clear_zone: bool = False
     clear_line: bool = False
@@ -62,6 +81,9 @@ class MetricDefinitionResponse(BaseModel):
     line_id: str | None = None
     direction: str | None = None
     enabled: bool
+    params: dict[str, Any] = Field(default_factory=dict)
+    display_order: int = 0
+    geometry_revision: int | None = None
     created_at: datetime
     updated_at: datetime
     engine_metric_type: str | None = None

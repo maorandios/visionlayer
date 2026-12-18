@@ -1,10 +1,12 @@
 "use client";
 
-import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
-import { useRef, useState } from "react";
+import { ArrowRight, ChevronLeft, ChevronRight, Layers, Maximize2, Minimize2, Scan } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { VideoWallTile } from "@/components/control/VideoWallTile";
-import { ExperienceClock, ExperienceUserMenu, useExperienceChrome } from "@/components/experience/ExperienceHeader";
+import { ExperienceClock, useExperienceChrome } from "@/components/experience/ExperienceHeader";
 import { t } from "@/i18n/he";
+import { api } from "@/lib/api";
+import { useAuth } from "@/providers/AuthProvider";
 import { isFreshLive } from "@/lib/live-intelligence";
 import { pointsToSvgPath, type Point } from "@/lib/polygon";
 import type { Camera, Line, LiveStatus, Zone } from "@/lib/types";
@@ -45,6 +47,8 @@ type Props = {
   onTogglePin: (id: string) => void;
   onToggleDetections: () => void;
   onToggleSpatial: () => void;
+  editing?: boolean;
+  onGeometryHost?: (node: HTMLDivElement | null) => void;
 };
 
 const LAYOUTS: { id: GridLayout; label: string }[] = [
@@ -137,7 +141,43 @@ function StatusMenu({
 /** Persistent toolbar plus either the camera grid or one focused camera. */
 export function ExperienceStage(props: Props) {
   const stageRef = useRef<HTMLDivElement>(null);
+  const { token } = useAuth();
   const chrome = useExperienceChrome();
+  const [fullscreen, setFullscreen] = useState(false);
+  const [frozenUrl, setFrozenUrl] = useState<string | null>(null);
+  const [freezeToken, setFreezeToken] = useState(0);
+
+  useEffect(() => {
+    const onChange = () => setFullscreen(document.fullscreenElement === stageRef.current);
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!props.editing) {
+      setFrozenUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      return;
+    }
+    if (!token || !props.selectedId) return;
+    let dead = false;
+    void api.cameras
+      .liveFrameBlob(token, props.selectedId, false)
+      .then((blob) => {
+        if (dead) return;
+        const next = URL.createObjectURL(blob);
+        setFrozenUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return next;
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      dead = true;
+    };
+  }, [props.editing, freezeToken, token, props.selectedId]);
   const camera = props.cameras.find((item) => item.id === props.selectedId) ?? null;
   const focus = props.mode === "focus" && camera != null;
   const status = camera ? playerLabel(camera, props.liveStatus, props.frameUrl, props.availability[camera.id]) : null;
@@ -161,6 +201,55 @@ export function ExperienceStage(props: Props) {
 
   return (
     <section className="flex h-full min-h-0 min-w-0 flex-col" data-testid="video-wall">
+      {focus && camera ? (
+        <div className="flex h-12 shrink-0 items-center gap-2" data-testid="camera-toolbar" dir="rtl">
+          <button
+            type="button"
+            data-testid="back-to-cameras"
+            onClick={props.onBack}
+            className="inline-flex shrink-0 items-center gap-1 rounded-[10px] px-2 py-1 text-[13px] text-accent hover:bg-white/5"
+          >
+            <ArrowRight className="h-4 w-4" aria-hidden />
+            {t("x2BackAll")}
+          </button>
+          <p className="min-w-0 truncate text-[15px] font-medium text-ink" data-testid="workspace-title">
+            {camera.name}
+          </p>
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-[8px] border border-[#303637] bg-[#101213] px-2.5 py-1 text-[12px] ${status?.live ? "text-[#58C5A6]" : "text-ink-faint"}`}
+            data-testid="focus-live-status"
+          >
+            <span className="h-1.5 w-1.5 rounded-full" style={{ background: status?.live ? "#4CAF75" : "#666B70" }} aria-hidden />
+            {status?.label}
+          </span>
+          <span className="inline-flex items-center gap-1.5 rounded-[8px] border border-[#303637] bg-[#101213] px-2.5 py-1 text-[12px] text-ink-faint" data-testid="focus-ai-status">
+            <span className="h-1.5 w-1.5 rounded-full" style={{ background: props.liveStatus?.running ? "#4CAF75" : "#EAA044" }} aria-hidden />
+            {props.liveStatus?.running ? "ניתוח פעיל" : "ניתוח לא פעיל"}
+          </span>
+          <div className="ms-auto flex items-center gap-1">
+            <button type="button" data-testid="focus-detections" aria-pressed={props.detectionsOn} onClick={props.onToggleDetections} className={`inline-flex items-center gap-1 rounded-[8px] px-2 py-1 text-[12px] ${props.detectionsOn ? "bg-[#1C2021] text-[#58C5A6]" : "text-ink-faint"}`}>
+              <Scan className="h-3.5 w-3.5" aria-hidden />
+              זיהויים
+            </button>
+            <button type="button" data-testid="focus-geometry" aria-pressed={props.spatialOn} onClick={props.onToggleSpatial} className={`inline-flex items-center gap-1 rounded-[8px] px-2 py-1 text-[12px] ${props.spatialOn ? "bg-[#1C2021] text-[#58C5A6]" : "text-ink-faint"}`}>
+              <Layers className="h-3.5 w-3.5" aria-hidden />
+              שכבות
+            </button>
+            <button
+              type="button"
+              data-testid="focus-fullscreen"
+              onClick={() => {
+                if (document.fullscreenElement) void document.exitFullscreen();
+                else void stageRef.current?.requestFullscreen();
+              }}
+              className="rounded-[8px] p-1.5 text-ink-faint hover:text-ink"
+            >
+              {fullscreen ? <Minimize2 className="h-4 w-4" aria-hidden /> : <Maximize2 className="h-4 w-4" aria-hidden />}
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {!focus ? (
       <div className="flex h-12 shrink-0 items-center gap-3" data-testid="camera-toolbar" dir="rtl">
         {focus ? (
           <button
@@ -249,10 +338,8 @@ export function ExperienceStage(props: Props) {
             </button>
           </span>
         ) : null}
-        <div className="ms-auto">
-          <ExperienceUserMenu />
-        </div>
       </div>
+      ) : null}
 
       <div
         key={focus ? "focus" : "overview"}
@@ -262,7 +349,10 @@ export function ExperienceStage(props: Props) {
       >
         {focus && camera ? (
           <>
-            {props.frameUrl ? (
+            {props.editing && frozenUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={frozenUrl} alt="" className="absolute inset-0 h-full w-full object-contain" data-testid="frozen-frame" />
+            ) : props.frameUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img key={camera.id} src={props.frameUrl} alt="" className="absolute inset-0 h-full w-full object-contain" />
             ) : (
@@ -270,7 +360,18 @@ export function ExperienceStage(props: Props) {
                 {status?.label ?? t("x2NoVideo")}
               </div>
             )}
-            {props.spatialOn && props.frameUrl ? (
+            {props.editing ? (
+              <>
+                <div ref={props.onGeometryHost} className="absolute inset-0 z-20" data-testid="geometry-host" />
+                <div className="absolute start-3 top-3 z-30 flex items-center gap-2 rounded-[8px] bg-[#0B0D0E]/80 px-2.5 py-1 text-[12px] text-ink" data-testid="frozen-label">
+                  פריים קפוא לעריכה
+                  <button type="button" className="text-[#58C5A6]" onClick={() => setFreezeToken((value) => value + 1)}>
+                    רענון
+                  </button>
+                </div>
+              </>
+            ) : null}
+            {props.spatialOn && props.frameUrl && !props.editing ? (
               <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="xMidYMid meet" className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden>
                 {zones.map((zone) => (
                   <path key={zone.id} d={pointsToSvgPath(zone.points as Point[], W, H)} fill="rgba(88,197,166,0.12)" stroke="#58C5A6" strokeWidth={2} />
