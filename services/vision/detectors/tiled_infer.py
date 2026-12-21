@@ -16,7 +16,7 @@ import numpy as np
 from detectors.base import RawDetection
 from detectors.yolox_onnx import (
     PRIMARY_CLASSES,
-    _collapse_confused_classes,
+    apply_class_collapse,
     _nms,
 )
 
@@ -164,7 +164,7 @@ def merge_detections(
         for j in order:
             kept.append(group[j])
 
-    return _collapse_confused_classes(kept, iou_thr=iou_thr, contain_thr=0.55)
+    return apply_class_collapse(kept)
 
 
 DetectFn = Callable[[np.ndarray], list[RawDetection]]

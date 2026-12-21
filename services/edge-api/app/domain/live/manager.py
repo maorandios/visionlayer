@@ -8,7 +8,7 @@ Pipeline (per worker)::
       -> snapshot + SQLite Event rows + WebSocket ``event.created``
 
 Threads per live camera (all bounded, all joined on stop): source supervisor, source watchdog,
-analysis thread. The decoder child process is killed on stop, so nothing can be left behind.
+analysis thread, ordered rules thread. The decoder child process is killed on stop, so nothing can be left behind.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import os
 import threading
 import time
 from collections import deque
+from queue import Empty, Full, Queue
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,10 @@ logger = logging.getLogger("app.live")
 MAX_FRAME_AGE_SEC = float(os.environ.get("VL_LIVE_MAX_FRAME_AGE_SEC", "1.5"))
 PREVIEW_MAX_FPS = float(os.environ.get("VL_LIVE_PREVIEW_MAX_FPS", "10"))
 PREVIEW_QUALITY = int(os.environ.get("VL_LIVE_PREVIEW_JPEG_QUALITY", "70"))
+# Bounded rules backlog. Size 2 stalled analysis whenever SQLite commits spiked
+# under UI polling; 8 frames (~0.8 s at 10 FPS) absorbs those bursts without
+# unbounded growth. Counting observations are never dropped.
+RULES_QUEUE_MAX = max(2, int(os.environ.get("VL_LIVE_RULES_QUEUE_MAX", "8")))
 
 # connection state -> persisted Camera.status (existing UI vocabulary)
 _DB_STATUS = {
@@ -96,6 +101,11 @@ class LiveCameraWorker:
         )
         self.processor = vg.create_live_frame_processor(camera.id, detection_fps=conn.detection_fps)
         self._thread: threading.Thread | None = None
+        self._rules_thread: threading.Thread | None = None
+        self._rules_q: Queue = Queue(maxsize=RULES_QUEUE_MAX)
+        self.rules_queue_max = RULES_QUEUE_MAX
+        self.rules_enqueue_wait = _Latency()
+        self._rules_busy = False
         self._needs_reset = threading.Event()
         self._seen_epoch = 0
         self.started_at = time.time()
@@ -114,6 +124,24 @@ class LiveCameraWorker:
         self._det_meter = vg.RateMeter(window_sec=10.0)
         self.pipeline_latency = _Latency()  # frame received -> rules/persistence done
         self.event_latency = _Latency()  # frame received -> event broadcast
+        self.infer_latency = _Latency()
+        self.track_latency = _Latency()
+        self.overlay_latency = _Latency()
+        self.rules_latency = _Latency()
+        self.preview_latency = _Latency()
+        self.preprocess_latency = _Latency()
+        self.gpu_infer_latency = _Latency()
+        self.postprocess_latency = _Latency()
+        self.db_load_latency = _Latency()
+        self.spatial_rules_latency = _Latency()
+        self.metrics_latency = _Latency()
+        self.db_commit_latency = _Latency()
+        self.last_track_ms = 0.0
+        self.last_overlay_ms = 0.0
+        self.last_rules_ms = 0.0
+        self.last_preprocess_ms = 0.0
+        self.last_gpu_infer_ms = 0.0
+        self.last_postprocess_ms = 0.0
 
         # last analysis result for overlay (boxes belong ONLY to this analyzed frame)
         self._last_boxes: list[dict[str, Any]] = []
@@ -136,6 +164,10 @@ class LiveCameraWorker:
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
+        self._rules_thread = threading.Thread(
+            target=self._rules_loop, name=f"live-rules-{self.camera_id}", daemon=True
+        )
+        self._rules_thread.start()
         self._thread = threading.Thread(target=self._run, name=f"live-{self.camera_id}", daemon=True)
         self._thread.start()
 
@@ -146,12 +178,17 @@ class LiveCameraWorker:
         t = self._thread
         if t is not None and t.is_alive() and t is not threading.current_thread():
             t.join(timeout)
-        return ok and not (t is not None and t.is_alive())
+        rt = self._rules_thread
+        if rt is not None and rt.is_alive() and rt is not threading.current_thread():
+            rt.join(timeout)
+        return ok and not (t is not None and t.is_alive()) and not (rt is not None and rt.is_alive())
 
     @property
     def threads_alive(self) -> int:
         n = int(self.source.snapshot().get("threads_alive", 0))
-        return n + (1 if self._thread is not None and self._thread.is_alive() else 0)
+        n += 1 if self._thread is not None and self._thread.is_alive() else 0
+        n += 1 if self._rules_thread is not None and self._rules_thread.is_alive() else 0
+        return n
 
     # ----------------------------------------------------------------- source callbacks (source threads)
     def _on_state_change(self, old, new, info) -> None:
@@ -173,6 +210,7 @@ class LiveCameraWorker:
             while not self._stop.is_set():
                 if self._needs_reset.is_set():
                     self._needs_reset.clear()
+                    self._drain_rules()
                     self._reset_transient_state(reason="interruption")
                 frame = self.source.get_analysis_frame(0.5)
                 if frame is None:
@@ -181,6 +219,7 @@ class LiveCameraWorker:
                     # first frame of a (re)connection: make sure no stale tracker/spatial state survives
                     if self._seen_epoch != 0:
                         self._needs_reset.clear()
+                        self._drain_rules()
                         self._reset_transient_state(reason="new_connection")
                     self._seen_epoch = frame.epoch
                     self.manager.on_first_frame(self, frame)
@@ -205,6 +244,15 @@ class LiveCameraWorker:
                 self._det_meter.mark()
                 self.last_analyzed_unix = res.wall_time_unix
                 self.last_infer_ms = round(res.infer_ms, 1)
+                self.last_track_ms = round(float(getattr(res, "track_ms", 0.0) or 0.0), 1)
+                self.last_preprocess_ms = round(float(getattr(res, "preprocess_ms", 0.0) or 0.0), 1)
+                self.last_gpu_infer_ms = round(float(getattr(res, "gpu_infer_ms", 0.0) or 0.0), 1)
+                self.last_postprocess_ms = round(float(getattr(res, "postprocess_ms", 0.0) or 0.0), 1)
+                self.infer_latency.add(self.last_infer_ms)
+                self.track_latency.add(self.last_track_ms)
+                self.preprocess_latency.add(self.last_preprocess_ms)
+                self.gpu_infer_latency.add(self.last_gpu_infer_ms)
+                self.postprocess_latency.add(self.last_postprocess_ms)
                 self.last_detection_count = len(res.detections)
                 # Bind overlay to the exact analyzed frame (never paint onto a newer decode).
                 self._last_boxes = res.boxes
@@ -212,21 +260,63 @@ class LiveCameraWorker:
                 self._last_boxes_size = (res.width, res.height)
                 self._last_overlay_seq = frame.seq
                 self._last_overlay_mono = frame.mono
+                t_ov = time.perf_counter()
                 try:
                     self._last_overlay_bgr = frame.packet.image_bgr.copy()
                 except Exception:
                     self._last_overlay_bgr = None
+                self.last_overlay_ms = round((time.perf_counter() - t_ov) * 1000.0, 1)
+                self.overlay_latency.add(self.last_overlay_ms)
                 with self._pv_lock:
                     self._pv_cache.pop(True, None)  # invalidate overlay cache
-                self._submit_rules(frame, res)
+                self._enqueue_rules(frame, res)
+            self._drain_rules()
         except Exception:
             logger.exception("live_worker_crashed camera=%s", self.camera_id)
         finally:
             self.source.stop()
 
+    def _enqueue_rules(self, frame, res) -> None:
+        """Hand detections to the ordered rules thread without dropping counting work."""
+        if not res.detections:
+            return
+        t_wait = time.perf_counter()
+        while not self._stop.is_set():
+            try:
+                self._rules_q.put((frame, res), timeout=0.2)
+                self.rules_enqueue_wait.add((time.perf_counter() - t_wait) * 1000.0)
+                return
+            except Full:
+                continue
+        self.rules_enqueue_wait.add((time.perf_counter() - t_wait) * 1000.0)
+
+    def _drain_rules(self, timeout: float = 8.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self._rules_q.empty() and not self._rules_busy:
+                return
+            time.sleep(0.01)
+
+    def _rules_loop(self) -> None:
+        while True:
+            if self._stop.is_set() and self._rules_q.empty():
+                return
+            try:
+                item = self._rules_q.get(timeout=0.2)
+            except Empty:
+                continue
+            frame, res = item
+            self._rules_busy = True
+            try:
+                self._submit_rules(frame, res)
+            finally:
+                self._rules_busy = False
+                self._rules_q.task_done()
+
     def _submit_rules(self, frame, res) -> None:
         if not res.detections:
             return
+        t_rules = time.perf_counter()
         fut = asyncio.run_coroutine_threadsafe(self.manager.handle_detections(self, frame, res), self.loop)
         try:
             n = fut.result(timeout=30)
@@ -238,9 +328,18 @@ class LiveCameraWorker:
             logger.warning("live_rules_failed camera=%s err=%s", self.camera_id, type(exc).__name__)
         else:
             self.pipeline_latency.add((time.monotonic() - frame.mono) * 1000.0)
+            stages = getattr(self.manager.pipeline, "last_batch_stages_ms", None) or {}
+            if stages:
+                self.db_load_latency.add(float(stages.get("db_load") or 0.0))
+                self.spatial_rules_latency.add(float(stages.get("spatial_rules") or 0.0))
+                self.metrics_latency.add(float(stages.get("metrics") or 0.0))
+                self.db_commit_latency.add(float(stages.get("db_commit") or 0.0))
+        self.last_rules_ms = round((time.perf_counter() - t_rules) * 1000.0, 1)
+        self.rules_latency.add(self.last_rules_ms)
 
     def _reset_transient_state(self, *, reason: str) -> None:
         """Connection interruption: drop tracker + spatial state WITHOUT inventing zone exits."""
+        self._drain_rules()
         self.processor.reset()
         fut = asyncio.run_coroutine_threadsafe(self.manager.finalize_camera(self.camera_id, reason), self.loop)
         try:
@@ -286,7 +385,9 @@ class LiveCameraWorker:
                 seq = frame.seq
                 age = now - frame.mono
 
+            t_jpg = time.perf_counter()
             ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), PREVIEW_QUALITY])
+            self.preview_latency.add((time.perf_counter() - t_jpg) * 1000.0)
             if not ok:
                 return None
             data = buf.tobytes()
@@ -333,6 +434,8 @@ class LiveCameraWorker:
             "detection_fps_target": s["detection_fps_target"],
             "queue_depth": s["queue_depth"],
             "queue_max": s["queue_max"],
+            "rules_queue_depth": self._rules_q.qsize(),
+            "rules_queue_max": self.rules_queue_max,
             "frame_age_sec": s["frame_age_sec"],
             "analysis_frame_age_ms": self.last_analysis_frame_age_ms,
             "last_frame_unix": s["last_frame_unix"],
@@ -345,6 +448,28 @@ class LiveCameraWorker:
             "execution_provider": _provider_summary(),
             "last_infer_ms": self.last_infer_ms,
             "mean_infer_ms": round(self.processor.mean_infer_ms, 1),
+            "last_track_ms": self.last_track_ms,
+            "last_overlay_ms": self.last_overlay_ms,
+            "last_rules_ms": self.last_rules_ms,
+            "last_preprocess_ms": self.last_preprocess_ms,
+            "last_gpu_infer_ms": self.last_gpu_infer_ms,
+            "last_postprocess_ms": self.last_postprocess_ms,
+            "last_batch_stages_ms": dict(getattr(self.manager.pipeline, "last_batch_stages_ms", None) or {}),
+            "stage_latency_ms": {
+                "preprocess": self.preprocess_latency.summary(),
+                "gpu_infer": self.gpu_infer_latency.summary(),
+                "postprocess": self.postprocess_latency.summary(),
+                "infer": self.infer_latency.summary(),
+                "track": self.track_latency.summary(),
+                "overlay_copy": self.overlay_latency.summary(),
+                "rules_wait": self.rules_latency.summary(),
+                "db_load": self.db_load_latency.summary(),
+                "spatial_rules": self.spatial_rules_latency.summary(),
+                "metrics": self.metrics_latency.summary(),
+                "db_commit": self.db_commit_latency.summary(),
+                "preview_jpeg": self.preview_latency.summary(),
+                "rules_enqueue_wait": self.rules_enqueue_wait.summary(),
+            },
             "last_detection_count": self.last_detection_count,
             "events_created": self.events_created,
             "last_event_at": self.last_event_at,
@@ -693,6 +818,8 @@ class LiveCameraManager:
             "tracks": tracks,
             "rejections": list(pipe_diag.get("rejections") or [])[-20:],
             "confirmed_crossings": crossings[-20:],
+            "reliability_trace_enabled": bool(pipe_diag.get("reliability_trace_enabled")),
+            "reliability_trace": list(pipe_diag.get("reliability_trace") or [])[-40:],
         }
 
 

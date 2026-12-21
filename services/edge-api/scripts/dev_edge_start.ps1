@@ -38,6 +38,15 @@ if ($VectorDb -eq "server") {
 # 4) Backend (single authoritative instance; stops only previous VisionLayer uvicorn processes)
 & (Join-Path $PSScriptRoot "dev_edge_stop.ps1")
 
+# Detector selection is persisted in data/config/detector_runtime.json.
+# Explicit VISION_YOLOX_* environment variables still override that file.
+$DetectorCfg = Join-Path $RepoRoot "data\config\detector_runtime.json"
+if (Test-Path $DetectorCfg) {
+  Write-Host "Detector config: $DetectorCfg"
+} else {
+  Write-Host "Detector config: none persisted; runtime falls back to yolox_s unless VISION_YOLOX_* is set"
+}
+
 $env:VL_ENV = if ($env:VL_ENV) { $env:VL_ENV } else { "development" }
 $env:VL_RUNTIME_PORT = "$Port"
 $env:VL_BUILD_ID = "phase31-$(Get-Date -Format 'yyyyMMdd-HHmmss')"

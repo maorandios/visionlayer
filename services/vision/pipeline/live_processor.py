@@ -34,6 +34,9 @@ class LiveFrameResult:
     boxes: list[dict[str, Any]] = field(default_factory=list)  # overlay-friendly (pixel xyxy)
     infer_ms: float = 0.0
     track_ms: float = 0.0
+    preprocess_ms: float = 0.0
+    gpu_infer_ms: float = 0.0
+    postprocess_ms: float = 0.0
 
 
 class LiveFrameProcessor:
@@ -58,8 +61,13 @@ class LiveFrameProcessor:
         # Align ByteTrack high-score activation with detector floors so person_conf /
         # VISION_YOLOX_CONF are not silently ignored for new-track creation (default 0.5).
         self._tracker_config = self._tracker_config_for_runtime(self._runtime)
+        # Production default remains ByteTrack unless VL_TRACKER_KIND is set.
+        # The running operational process is not restarted onto a candidate.
+        from trackers.factory import resolve_tracker_kind
+
+        self._tracker_kind = resolve_tracker_kind(None)
         self._tracker = create_tracker(
-            kind="bytetrack", frame_rate=self._fps, config=self._tracker_config
+            kind=self._tracker_kind, frame_rate=self._fps, config=self._tracker_config
         )
         self._last_seq: int | None = None
         self._infer_ms_total = 0.0
@@ -82,13 +90,17 @@ class LiveFrameProcessor:
             min_confidence=min(DEFAULT_TRACKER_CONFIG.min_confidence, activation),
             match_threshold=DEFAULT_TRACKER_CONFIG.match_threshold,
             lost_track_buffer=DEFAULT_TRACKER_CONFIG.lost_track_buffer,
+            lost_track_seconds=DEFAULT_TRACKER_CONFIG.lost_track_seconds,
+            recover_lost_tracks=DEFAULT_TRACKER_CONFIG.recover_lost_tracks,
             min_hits_to_activate=DEFAULT_TRACKER_CONFIG.min_hits_to_activate,
             default_fps=DEFAULT_TRACKER_CONFIG.default_fps,
         )
 
     def _make_tracker(self):
         return self._create_tracker(
-            kind="bytetrack", frame_rate=self._fps, config=self._tracker_config
+            kind=getattr(self, "_tracker_kind", "bytetrack"),
+            frame_rate=self._fps,
+            config=self._tracker_config,
         )
 
     # -- lifecycle -------------------------------------------------------------------
@@ -123,10 +135,17 @@ class LiveFrameProcessor:
         t0 = time.perf_counter()
         dets = detect_objects_in_frame(pkt.image_bgr, execution_provider=self._provider)
         infer_ms = (time.perf_counter() - t0) * 1000.0
+        preprocess_ms = 0.0
+        gpu_infer_ms = 0.0
+        postprocess_ms = 0.0
         try:
-            from boundary import get_last_forward_passes
+            from boundary import get_last_detect_stages, get_last_forward_passes
 
             n_fwd = max(1, int(get_last_forward_passes()))
+            stages = get_last_detect_stages()
+            preprocess_ms = float(stages.get("preprocess") or 0.0)
+            gpu_infer_ms = float(stages.get("gpu_infer") or 0.0)
+            postprocess_ms = float(stages.get("postprocess") or 0.0)
         except Exception:
             n_fwd = 1
         self.counters.yolox_inferences += n_fwd
@@ -143,7 +162,10 @@ class LiveFrameProcessor:
         ]
         t1 = time.perf_counter()
         tracked = self._tracker.update(
-            raw, frame_size=(int(pkt.width), int(pkt.height)), timestamp=float(pkt.timestamp_sec)
+            raw,
+            frame_size=(int(pkt.width), int(pkt.height)),
+            timestamp=float(pkt.timestamp_sec),
+            frame=pkt.image_bgr,
         )
         track_ms = (time.perf_counter() - t1) * 1000.0
 
@@ -156,6 +178,9 @@ class LiveFrameProcessor:
             wall_time_unix=wall,
             infer_ms=infer_ms,
             track_ms=track_ms,
+            preprocess_ms=preprocess_ms,
+            gpu_infer_ms=gpu_infer_ms,
+            postprocess_ms=postprocess_ms,
         )
         for tr in tracked:
             bbox = [float(x) for x in tr.bbox]

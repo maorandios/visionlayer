@@ -16,7 +16,14 @@ class TrackerConfig:
     # IoU matching threshold (higher = stricter). ByteTrack uses 1 - cost with thresh ~0.8.
     match_threshold: float = 0.8
     # How many frames a lost track is kept before removal (scaled by fps/30).
+    # Used when lost_track_seconds is None, and as the rollback knob.
     lost_track_buffer: int = 30
+    # Wall-clock lost lifetime. When set, expiration uses elapsed time rather
+    # than processed-frame count so a drop in detection FPS does not shorten
+    # identity memory. None keeps the legacy frame-scaled buffer.
+    lost_track_seconds: float | None = None
+    # Conservative recovery of a lost track onto one unambiguous detection.
+    recover_lost_tracks: bool = True
     # New tracks need this many hits before considered confirmed (ByteTrack often uses 1–3).
     min_hits_to_activate: int = 1
     # Assumed FPS when video metadata is missing.
@@ -26,4 +33,4 @@ class TrackerConfig:
         return asdict(self)
 
 
-DEFAULT_TRACKER_CONFIG = TrackerConfig()
+DEFAULT_TRACKER_CONFIG = TrackerConfig(lost_track_seconds=2.0, recover_lost_tracks=True)

@@ -146,7 +146,7 @@ METRICS: list[dict[str, Any]] = [
         geometry=["zone"],
         unit="count",
         aggregation="sum",
-        calculation="רק אירועי zone_enter. הופעה ראשונה בתוך האזור אינה נספרת ככניסה.",
+        calculation="רק אירועי zone_enter, כולל כניסה שזוהתה לראשונה כבר בתוך האזור אחרי אתחול הסצנה. הופעה ראשונה באתחול אינה נספרת ככניסה.",
         charts=["kpi", "bar", "sparkline"],
     ),
     _metric(

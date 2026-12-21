@@ -40,8 +40,9 @@ class IoUTracker:
         *,
         frame_size: tuple[int, int] | None = None,
         timestamp: float | None = None,
+        frame=None,
     ) -> list[TrackedDetection]:
-        _ = frame_size, timestamp
+        _ = frame_size, timestamp, frame
         if not self._tracks:
             out: list[TrackedDetection] = []
             for det in detections:

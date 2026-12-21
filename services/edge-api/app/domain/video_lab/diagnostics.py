@@ -216,6 +216,7 @@ def diagnose_rules(
                     at=at,
                     dwell_threshold_sec=dwell_thr,
                     point=pt,
+                    bbox=bbox,
                 )
                 for tr in transitions:
                     if tr.kind == "zone_enter":

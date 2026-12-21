@@ -221,10 +221,10 @@ async def live_frame(
     db: AsyncSession = Depends(get_db),
 ) -> Response:
     """Latest decoded frame as JPEG (re-uses the analysis decoder; rate-limited; authenticated)."""
-    await _rtsp_camera(db, camera_id)
     manager = getattr(request.app.state, "live_manager", None)
     worker = manager.get(camera_id) if manager is not None else None
     if worker is None:
+        await _rtsp_camera(db, camera_id)
         raise NotFoundError("אין תמונה חיה: הניתוח אינו פעיל")
     res = await asyncio.to_thread(worker.preview_jpeg, overlay=bool(overlay))
     if res is None:

@@ -21,11 +21,10 @@ from runtime_config import (
 )
 from sources.metadata import VideoValidationError, probe_video, validate_upload
 from sources.uploaded_video import UploadedVideoSource
-from trackers.bytetrack_adapter import ByteTrackAdapter
 from trackers.config import DEFAULT_TRACKER_CONFIG, TrackerConfig
-from trackers.iou_tracker import IoUTracker
+from trackers.factory import create_tracker as _create_tracker_impl
 
-TrackerKind = Literal["bytetrack", "iou"]
+TrackerKind = Literal["bytetrack", "bytetrack_ref", "ocsort", "botsort", "botsort_reid", "iou"]
 
 
 def create_detector(
@@ -68,7 +67,9 @@ def create_detector(
                 kwargs["execution_provider"] = str(execution_provider)
             return YoloxOnnxDetector(path, **kwargs)
         except Exception:
-            pass
+            # Live and lab analysis must not silently replace the selected ONNX
+            # detector with the scripted test detector.
+            raise
     return ScriptedDetector()
 
 
@@ -78,12 +79,8 @@ def create_tracker(
     frame_rate: float | None = None,
     config: TrackerConfig | None = None,
 ):
-    """Factory: ByteTrack is the Video Test Lab default; IoU remains a debug fallback."""
-    cfg = config or DEFAULT_TRACKER_CONFIG
-    fps = frame_rate if frame_rate and frame_rate > 0 else cfg.default_fps
-    if kind == "iou":
-        return IoUTracker()
-    return ByteTrackAdapter(config=cfg, frame_rate=fps)
+    """Factory: ByteTrack is the production/lab default. Candidates are opt-in."""
+    return _create_tracker_impl(kind=kind, frame_rate=frame_rate, config=config)
 
 
 def run_video_lab_analysis(

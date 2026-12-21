@@ -249,6 +249,14 @@ def get_last_forward_passes() -> int:
     return max(1, int(_last_forward_passes))
 
 
+def get_last_detect_stages() -> dict[str, float]:
+    """Last detector preprocess / GPU / postprocess timings, if the detector records them."""
+    stages = getattr(_frame_detector, "last_stage_ms", None)
+    if isinstance(stages, dict):
+        return {str(k): float(v) for k, v in stages.items()}
+    return {}
+
+
 def get_last_tile_info() -> dict[str, Any]:
     return dict(_last_tile_info or {})
 

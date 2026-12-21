@@ -11,6 +11,8 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from typing import Any
 
+_HISTORY_LEN = 32
+
 import numpy as np
 
 from detectors.base import RawDetection
@@ -46,6 +48,8 @@ class ByteTrackAdapter:
         self._last_frame_size: tuple[int, int] | None = None
         self._last_timestamp: float | None = None
         self._class_state: dict[int, _ClassState] = {}
+        self._history: dict[int, deque[tuple[float, float, float]]] = {}
+        self._first_seen: dict[int, float] = {}
         self._class_stabilize_agree = max(1, int(class_stabilize_agree))
 
     @property
@@ -58,6 +62,8 @@ class ByteTrackAdapter:
         self._last_frame_size = None
         self._last_timestamp = None
         self._class_state.clear()
+        self._history.clear()
+        self._first_seen.clear()
 
     def _next_id(self) -> int:
         tid = self._next_global_id
@@ -102,7 +108,9 @@ class ByteTrackAdapter:
         *,
         frame_size: tuple[int, int] | None = None,
         timestamp: float | None = None,
+        frame: Any | None = None,
     ) -> list[TrackedDetection]:
+        _ = frame
         if frame_size is not None:
             self._last_frame_size = (int(frame_size[0]), int(frame_size[1]))
         if timestamp is not None:
@@ -115,7 +123,12 @@ class ByteTrackAdapter:
         # Advance families with zero dets this frame
         for fam, core in list(self._by_family.items()):
             if fam not in by_fam:
-                core.update(np.zeros((0, 4), dtype=np.float32), np.zeros((0,), dtype=np.float32), fam)
+                core.update(
+                    np.zeros((0, 4), dtype=np.float32),
+                    np.zeros((0,), dtype=np.float32),
+                    fam,
+                    timestamp=self._last_timestamp,
+                )
 
         out: list[TrackedDetection] = []
         active_ids: set[int] = set()
@@ -124,7 +137,7 @@ class ByteTrackAdapter:
             scores = np.array([d.confidence for d in dets], dtype=np.float32)
             names = [d.class_name for d in dets]
             core = self._core_for(fam)
-            tracks = core.update(boxes, scores, names)
+            tracks = core.update(boxes, scores, names, timestamp=self._last_timestamp)
             for tr in tracks:
                 # Only emit tracks that received an observation this frame.
                 if tr.time_since_update != 0:
@@ -133,18 +146,32 @@ class ByteTrackAdapter:
                 raw = str(tr.class_name)
                 stab = self._stabilize(int(tr.track_id), raw)
                 fam_name = family_of(stab) or family_of(raw)
-                active_ids.add(int(tr.track_id))
+                tid = int(tr.track_id)
+                active_ids.add(tid)
+                ts = float(self._last_timestamp or 0.0)
+                cx = 0.5 * (float(tlbr[0]) + float(tlbr[2]))
+                cy = float(tlbr[3])
+                hist = self._history.setdefault(tid, deque(maxlen=_HISTORY_LEN))
+                hist.append((ts, cx, cy))
+                if tid not in self._first_seen:
+                    self._first_seen[tid] = ts
                 out.append(
                     TrackedDetection(
                         class_name=stab,
                         confidence=float(tr.score),
                         bbox=(float(tlbr[0]), float(tlbr[1]), float(tlbr[2]), float(tlbr[3])),
-                        track_id=int(tr.track_id),
+                        track_id=tid,
                         raw_class=raw,
                         stabilized_class=stab,
                         object_family=fam_name,
                         tracking_state=str(tr.state),
                         observed=True,
+                        first_seen_timestamp=self._first_seen[tid],
+                        last_observed_timestamp=ts,
+                        observation_age=int(tr.age),
+                        is_observed=True,
+                        is_predicted=False,
+                        trajectory_history=tuple(hist),
                     )
                 )
 
@@ -158,6 +185,8 @@ class ByteTrackAdapter:
                         break
                 if not still_alive:
                     self._class_state.pop(tid, None)
+                    self._history.pop(tid, None)
+                    self._first_seen.pop(tid, None)
 
         return out
 

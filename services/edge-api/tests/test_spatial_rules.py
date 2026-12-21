@@ -173,6 +173,724 @@ def test_two_distinct_cars_still_get_two_enters() -> None:
     assert appeared == 2
 
 
+def test_late_detected_second_object_counts_as_zone_enter() -> None:
+    """After bootstrap, a second object first seen already inside is a real entry."""
+    tracker = ZonePresenceTracker(late_entry_bootstrap_sec=1.0)
+    kinds: list[str] = []
+    # Scene starts with one car already accounted for outside → inside.
+    for inside, t, pt in (
+        (False, 0.0, (0.20, 0.20)),
+        (True, 1.2, (0.45, 0.50)),
+    ):
+        evs = tracker.update(
+            camera_id="cam",
+            track_id=1,
+            zone_id="road",
+            object_class="car",
+            inside=inside,
+            at=_ts(t),
+            point=pt,
+        )
+        kinds.extend(e.kind for e in evs)
+    # Sibling car is first confirmed only after it is already inside.
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=2,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(1.3),
+        point=(0.62, 0.58),
+    )
+    kinds.extend(e.kind for e in evs)
+    assert kinds.count("zone_enter") == 2
+    enter_reasons = [
+        e.reason
+        for e in tracker.update(
+            camera_id="cam",
+            track_id=2,
+            zone_id="road",
+            object_class="car",
+            inside=True,
+            at=_ts(1.4),
+            point=(0.63, 0.59),
+        )
+        if e.kind == "zone_enter"
+    ]
+    assert enter_reasons == []
+
+
+def test_bootstrap_first_seen_inside_stays_appeared_inside() -> None:
+    tracker = ZonePresenceTracker(late_entry_bootstrap_sec=1.0)
+    kinds: list[str] = []
+    for tid, t, pt in ((1, 0.0, (0.40, 0.50)), (2, 0.3, (0.62, 0.58))):
+        evs = tracker.update(
+            camera_id="cam",
+            track_id=tid,
+            zone_id="road",
+            object_class="car",
+            inside=True,
+            at=_ts(t),
+            point=pt,
+        )
+        kinds.extend(e.kind for e in evs)
+    assert kinds.count("appeared_inside") == 2
+    assert kinds.count("zone_enter") == 0
+
+
+def test_outside_handoff_recovers_enter_after_id_swap() -> None:
+    """Track A seen outside, then a new ID appears inside → one zone_enter."""
+    tracker = ZonePresenceTracker(late_entry_bootstrap_sec=1.0, outside_handoff_sec=2.0)
+    tracker.update(
+        camera_id="cam",
+        track_id=10,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(0.0),
+        point=(0.20, 0.20),
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=44,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(0.4),
+        point=(0.45, 0.50),
+    )
+    assert any(e.kind == "zone_enter" and e.reason == "outside_handoff" for e in evs)
+    assert all(e.kind != "appeared_inside" for e in evs)
+
+
+def test_lost_inside_reacquire_does_not_reenter_after_expiry() -> None:
+    tracker = ZonePresenceTracker(
+        fragment_window_sec=1.2,
+        fragment_radius=0.04,
+        lost_absorb_sec=5.0,
+        late_entry_bootstrap_sec=1.0,
+    )
+    enters = 0
+    tracker.update(
+        camera_id="cam",
+        track_id=10,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(0.0),
+        point=(0.20, 0.20),
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=10,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(1.2),
+        point=(0.48, 0.55),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    closed = tracker.expire_stale(camera_id="cam", now=_ts(6.5), max_gap_sec=5.0)
+    assert closed and closed[0][2].kind == "track_lost"
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=99,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(6.7),
+        point=(0.50, 0.56),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    assert enters == 1
+    assert all(e.kind != "appeared_inside" for e in evs)
+    assert tracker.duration_seconds(camera_id="cam", track_id=99, zone_id="road", at=_ts(6.7)) is not None
+
+
+def test_id_split_after_multi_second_gap_does_not_reenter() -> None:
+    """Distant vehicles often drop for several seconds; the same stay is not a new entry."""
+    tracker = ZonePresenceTracker(late_entry_bootstrap_sec=1.0)
+    enters = 0
+    tracker.update(
+        camera_id="cam",
+        track_id=10,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(0.0),
+        point=(0.27, 0.29),
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=10,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(1.2),
+        point=(0.275, 0.306),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    # New ID is first seen outside, then inside — the live duplicate-alert pattern.
+    tracker.update(
+        camera_id="cam",
+        track_id=20,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(4.0),
+        point=(0.272, 0.298),
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=20,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(4.2),
+        point=(0.271, 0.303),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    tracker.update(
+        camera_id="cam",
+        track_id=30,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(7.4),
+        point=(0.276, 0.300),
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=30,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(7.6),
+        point=(0.279, 0.307),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    assert enters == 1
+    assert tracker.duration_seconds(camera_id="cam", track_id=30, zone_id="road", at=_ts(7.6)) is not None
+
+
+def test_vehicle_reid_with_motion_jump_does_not_reenter() -> None:
+    tracker = ZonePresenceTracker(late_entry_bootstrap_sec=1.0)
+    enters = 0
+    tracker.update(
+        camera_id="cam",
+        track_id=53,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(0.0),
+        point=(0.24, 0.28),
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=53,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(1.2),
+        point=(0.242, 0.305),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=54,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(1.7),
+        point=(0.252, 0.367),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    assert enters == 1
+    assert all(e.kind != "zone_enter" for e in evs)
+
+
+def test_fast_vehicle_id_split_follows_motion_without_reenter() -> None:
+    """A vehicle can move farther than the static radius between ID swaps."""
+    tracker = ZonePresenceTracker(late_entry_bootstrap_sec=1.0)
+    enters = 0
+    seq = [
+        (26, False, 0.0, (0.50, 0.74), (820, 620, 980, 780)),
+        (26, True, 1.2, (0.488, 0.682), (800, 560, 980, 740)),
+        (26, True, 1.5, (0.460, 0.610), (760, 500, 930, 680)),
+    ]
+    for tid, inside, t, pt, box in seq:
+        evs = tracker.update(
+            camera_id="cam",
+            track_id=tid,
+            zone_id="road",
+            object_class="car",
+            inside=inside,
+            at=_ts(t),
+            point=pt,
+            bbox=box,
+        )
+        enters += sum(1 for e in evs if e.kind == "zone_enter")
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=28,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(2.1),
+        point=(0.400, 0.500),
+        bbox=(720, 400, 880, 580),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    assert enters == 1
+    assert all(e.kind != "zone_enter" for e in evs)
+
+
+def test_live_duplicate_vehicle_boxes_do_not_double_enter() -> None:
+    tracker = ZonePresenceTracker(late_entry_bootstrap_sec=1.0)
+    enters = 0
+    tracker.update(
+        camera_id="cam",
+        track_id=31,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(0.0),
+        point=(0.40, 0.50),
+        bbox=(500, 400, 640, 560),
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=31,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(1.2),
+        point=(0.396, 0.460),
+        bbox=(490, 360, 630, 520),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=33,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(1.25),
+        point=(0.367, 0.395),
+        bbox=(500, 370, 635, 525),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    assert enters == 1
+    assert all(e.kind != "zone_enter" for e in evs)
+
+
+def test_live_distant_vehicle_id_swap_does_not_double_enter() -> None:
+    tracker = ZonePresenceTracker(late_entry_bootstrap_sec=1.0)
+    enters = 0
+    tracker.update(
+        camera_id="cam",
+        track_id=17,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(0.0),
+        point=(0.26, 0.29),
+        bbox=(470, 280, 530, 330),
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=17,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(1.2),
+        point=(0.258, 0.312),
+        bbox=(468, 286, 532, 338),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=16,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(1.35),
+        point=(0.276, 0.309),
+        bbox=(500, 300, 545, 340),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    assert enters == 1
+    assert all(e.kind != "zone_enter" for e in evs)
+
+
+def test_boundary_flutter_id_swap_does_not_reenter() -> None:
+    tracker = ZonePresenceTracker(late_entry_bootstrap_sec=1.0, exit_hysteresis_sec=0.45)
+    enters = 0
+    tracker.update(
+        camera_id="cam",
+        track_id=2,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(0.0),
+        point=(0.24, 0.29),
+        bbox=(430, 270, 500, 330),
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=2,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(1.2),
+        point=(0.243, 0.311),
+        bbox=(428, 278, 502, 340),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    tracker.update(
+        camera_id="cam",
+        track_id=2,
+        zone_id="road",
+        object_class="truck",
+        inside=False,
+        at=_ts(1.5),
+        point=(0.244, 0.305),
+        bbox=(426, 274, 504, 336),
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=9,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(2.2),
+        point=(0.248, 0.309),
+        bbox=(432, 280, 510, 344),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    assert enters == 1
+
+
+def test_headlight_split_boxes_do_not_double_enter() -> None:
+    """Night glare can split one car into two modestly overlapping boxes."""
+    tracker = ZonePresenceTracker(late_entry_bootstrap_sec=1.0)
+    enters = 0
+    tracker.update(
+        camera_id="cam",
+        track_id=109,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(0.0),
+        point=(0.27, 0.52),
+        bbox=(470, 470, 575, 580),
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=109,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(1.2),
+        point=(0.278, 0.569),
+        bbox=(484, 506, 582, 614),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=110,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(1.2),
+        point=(0.291, 0.644),
+        bbox=(512, 572, 606, 696),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    assert enters == 1
+    assert all(e.kind != "zone_enter" for e in evs)
+
+
+def test_same_vehicle_bbox_reentry_after_leave_does_not_reenter() -> None:
+    tracker = ZonePresenceTracker(late_entry_bootstrap_sec=1.0, exit_hysteresis_sec=0.45)
+    enters = 0
+    tracker.update(
+        camera_id="cam",
+        track_id=32,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(0.0),
+        point=(0.28, 0.29),
+        bbox=(512, 279, 576, 341),
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=32,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(1.2),
+        point=(0.283, 0.316),
+        bbox=(512, 279, 576, 341),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    tracker.update(
+        camera_id="cam",
+        track_id=32,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(1.6),
+        point=(0.284, 0.300),
+        bbox=(514, 270, 578, 332),
+    )
+    tracker.update(
+        camera_id="cam",
+        track_id=32,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(2.2),
+        point=(0.284, 0.298),
+        bbox=(514, 268, 578, 330),
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=37,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(6.2),
+        point=(0.292, 0.339),
+        bbox=(519, 259, 601, 366),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    assert enters == 1
+    assert all(e.kind != "zone_enter" for e in evs)
+
+
+def test_same_track_reacquire_after_lost_does_not_reenter() -> None:
+    tracker = ZonePresenceTracker(late_entry_bootstrap_sec=1.0, lost_absorb_sec=12.0)
+    enters = 0
+    tracker.update(
+        camera_id="cam",
+        track_id=30,
+        zone_id="road",
+        object_class="bus",
+        inside=False,
+        at=_ts(0.0),
+        point=(0.40, 0.50),
+        bbox=(500, 400, 700, 620),
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=30,
+        zone_id="road",
+        object_class="bus",
+        inside=True,
+        at=_ts(1.2),
+        point=(0.41, 0.55),
+        bbox=(510, 420, 710, 640),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    closed = tracker.expire_stale(camera_id="cam", now=_ts(7.0), max_gap_sec=5.0)
+    assert closed and closed[0][2].kind == "track_lost"
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=30,
+        zone_id="road",
+        object_class="bus",
+        inside=True,
+        at=_ts(8.0),
+        point=(0.42, 0.58),
+        bbox=(520, 440, 720, 660),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    assert enters == 1
+    assert all(e.kind != "zone_enter" for e in evs)
+
+
+def test_live_split_box_then_full_box_does_not_triple_enter() -> None:
+    """Seattle night: one car entered, a shifted fragment ID followed, then the full box returned."""
+    tracker = ZonePresenceTracker(late_entry_bootstrap_sec=1.0)
+    enters = 0
+    box_full = (880.5, 575.0, 1039.4, 701.8)
+    box_fragment = (812.2, 496.4, 947.7, 601.1)
+    box_return = (871.2, 598.2, 1055.8, 732.0)
+    tracker.update(
+        camera_id="cam",
+        track_id=1,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(-2.0),
+        point=(0.10, 0.10),
+        bbox=(10, 10, 20, 20),
+    )
+    tracker.update(
+        camera_id="cam",
+        track_id=46,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(0.0),
+        point=(0.50, 0.62),
+        bbox=box_full,
+    )
+    # First ID stays live while the fragment appears 0.22s later.
+    for step in range(6):
+        evs = tracker.update(
+            camera_id="cam",
+            track_id=46,
+            zone_id="road",
+            object_class="car",
+            inside=True,
+            at=_ts(0.04 * step),
+            point=(0.504, 0.659),
+            bbox=box_full,
+        )
+        enters += sum(1 for e in evs if e.kind == "zone_enter")
+    tracker.update(
+        camera_id="cam",
+        track_id=47,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(0.10),
+        point=(0.458, 0.557),
+        bbox=box_fragment,
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=47,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(0.22),
+        point=(0.458, 0.557),
+        bbox=box_fragment,
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    # Fragment remains the live box; the full vehicle box comes back 3.4s later.
+    for step in range(1, 9):
+        tracker.update(
+            camera_id="cam",
+            track_id=47,
+            zone_id="road",
+            object_class="car",
+            inside=True,
+            at=_ts(0.22 + 0.4 * step),
+            point=(0.458, 0.557),
+            bbox=box_fragment,
+        )
+    tracker.update(
+        camera_id="cam",
+        track_id=50,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(3.40),
+        point=(0.504, 0.684),
+        bbox=box_return,
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=50,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(3.60),
+        point=(0.504, 0.684),
+        bbox=box_return,
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    assert enters == 1
+
+
+def test_two_nearby_cars_with_separate_boxes_both_enter() -> None:
+    tracker = ZonePresenceTracker(late_entry_bootstrap_sec=1.0)
+    enters = 0
+    tracker.update(
+        camera_id="cam",
+        track_id=1,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(0.0),
+        point=(0.30, 0.40),
+        bbox=(400, 300, 500, 420),
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=1,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(1.2),
+        point=(0.31, 0.46),
+        bbox=(405, 340, 505, 460),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    tracker.update(
+        camera_id="cam",
+        track_id=2,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(1.25),
+        point=(0.42, 0.41),
+        bbox=(560, 310, 660, 430),
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=2,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(1.3),
+        point=(0.43, 0.47),
+        bbox=(565, 350, 665, 470),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    assert enters == 2
+
+
+def test_second_vehicle_away_from_stale_session_still_enters() -> None:
+    tracker = ZonePresenceTracker(late_entry_bootstrap_sec=1.0)
+    enters = 0
+    tracker.update(
+        camera_id="cam",
+        track_id=1,
+        zone_id="road",
+        object_class="car",
+        inside=False,
+        at=_ts(0.0),
+        point=(0.20, 0.20),
+    )
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=1,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(1.2),
+        point=(0.30, 0.40),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    evs = tracker.update(
+        camera_id="cam",
+        track_id=2,
+        zone_id="road",
+        object_class="car",
+        inside=True,
+        at=_ts(4.0),
+        point=(0.58, 0.62),
+    )
+    enters += sum(1 for e in evs if e.kind == "zone_enter")
+    assert enters == 2
+
+
 def test_two_live_neighbors_both_enter() -> None:
     """Two people updating in the same zone must each get appeared_inside."""
     tracker = ZonePresenceTracker()

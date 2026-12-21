@@ -1,0 +1,68 @@
+{
+  "note": "Manual annotations from recorded frames. System-generated events were not used as ground truth.",
+  "sequences": [
+    {
+      "id": "jackson_45s",
+      "file": "data/reliability-1/jackson_live_45s.mp4",
+      "role": "tuning",
+      "conditions": ["day", "wet", "vehicles", "stationary_large_vehicle", "opposite_directions", "simultaneous"],
+      "objects": [
+        {"id": "bus_7104", "class": "bus", "notes": "Enters from near camera around t=19.4, crosses mid-road, then dwells near the stop from about t=26 to t=40."},
+        {"id": "sedan_black", "class": "car", "notes": "Travels beside/ahead of the bus in the adjacent lane around t=19.4-t=24. Distinct vehicle, not a headlight twin."},
+        {"id": "oncoming_1", "class": "car", "notes": "Approaches toward camera in the left/center lane around t=26-t=28."},
+        {"id": "oncoming_suv", "class": "car", "notes": "Dark SUV toward camera around t=29-t=31."},
+        {"id": "oncoming_pickup", "class": "car", "notes": "White pickup toward camera around t=31-t=33."},
+        {"id": "oncoming_black_pickup", "class": "car", "notes": "Black pickup toward camera around t=33-t=35."}
+      ],
+      "finite_line_crossings": [
+        {"line": "קו כניסה 2", "object": "sedan_black", "approx_t": 20.5, "direction_physical": "away_from_camera"},
+        {"line": "קו כניסה 2", "object": "bus_7104", "approx_t": 23.5, "direction_physical": "away_from_camera"},
+        {"line": "קו יציאה 2", "object": "oncoming_1", "approx_t": 27.1, "direction_physical": "toward_camera"},
+        {"line": "קו יציאה 2", "object": "oncoming_suv", "approx_t": 30.4, "direction_physical": "toward_camera"}
+      ],
+      "non_events": [
+        "Bus dwell after t=26 is not a second crossing.",
+        "Vehicles that pass in adjacent lanes without intersecting the short finite segments are not crossings of those segments."
+      ]
+    },
+    {
+      "id": "clip_0101",
+      "file": "data/test-videos/vlab_d7ea01bad217.mp4",
+      "role": "tuning",
+      "conditions": ["day", "dense_vehicles", "opposite_directions", "motorcycles", "simultaneous"],
+      "notes": "Dense multi-lane urban traffic. Evaluation line is a measurement segment across the mid-road, not a production camera line."
+    },
+    {
+      "id": "clip_30001",
+      "file": "data/test-videos/vlab_6ccec2e61905.mp4",
+      "role": "validation",
+      "conditions": ["day", "queued_traffic", "motorcycles_between_cars", "partial_occlusion", "pedestrians"],
+      "notes": "Stationary/queued large vehicles with smaller vehicles and motorcycles nearby."
+    },
+    {
+      "id": "people",
+      "file": "data/test-videos/vlab_3a278782bcc3.mp4",
+      "role": "tuning",
+      "conditions": ["day", "dense_pedestrians", "simultaneous", "overhead"]
+    },
+    {
+      "id": "clip_32287",
+      "file": "data/test-videos/vlab_ba420a550117.mp4",
+      "role": "validation",
+      "conditions": ["day", "dense_pedestrians", "partial_occlusion", "street"]
+    },
+    {
+      "id": "cars2_dusk",
+      "file": "data/test-videos/vlab_a31187ed723b.mp4",
+      "role": "validation",
+      "conditions": ["dusk", "aerial", "highway", "vehicles"],
+      "manual_frame_t9_6": {"visible_cars": 4, "notes": "Dark, white, and light vehicles on the highway. Production YOLOX returned zero boxes on all sampled frames."}
+    },
+    {
+      "id": "cars_lot",
+      "file": "data/test-videos/vlab_95cd69b5750b.mp4",
+      "role": "validation",
+      "conditions": ["day", "parking_lot", "single_or_pair_vehicles"]
+    }
+  ]
+}

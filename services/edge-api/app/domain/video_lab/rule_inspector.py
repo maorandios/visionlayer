@@ -126,6 +126,7 @@ def build_rule_inspector(
                 at=at,
                 dwell_threshold_sec=dwell_by_zone.get(zone.id),
                 point=point,
+                bbox=bbox,
             )
             for tr in transitions:
                 spatial_kinds.append(tr.kind)

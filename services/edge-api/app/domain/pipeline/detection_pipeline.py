@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -27,18 +28,87 @@ from app.domain.rules.engine import (
 )
 from app.domain.rules.tracker import ZonePresenceTracker
 from app.domain.spatial import SpatialEvent
+from app.domain.spatial.crossing_verification import CrossingVerifier
+from app.domain.spatial.ground_contact import GroundContactEstimator, StrategyName
 from app.domain.spatial.line_tracker import LineCrossingTracker
 from app.domain.spatial.lines import edge_slack_from_bbox
-from app.domain.spatial.reference_point import build_reference
+from app.domain.spatial.reference_point import ReferencePoint, build_reference
+from app.domain.spatial.rider_association import confirmed_rider_person_ids
+from app.domain.spatial.track_recovery import TrackRecoveryEngine
 from app.domain.spatial.trajectory import TrajectoryStore
+from app.domain.spatial.trajectory_reliability import TrajectoryReliabilityStore
 from app.domain.events.context import build_historical_context
 from app.domain.events.lifecycle import record_system_created
 from app.domain.vision_taxonomy import class_matches_filter, family_of
-from app.domain.zones.geometry import detection_in_zone
+from app.domain.zones.geometry import detection_in_zone, point_in_polygon
+
+SPATIAL_PROFILES = frozenset(
+    {
+        "production",
+        "ground_contact",
+        "trajectory",
+        "recovery",
+        "crossing",
+        "rider",
+        "combined",
+    }
+)
 
 logger = logging.getLogger(__name__)
 
 TOPIC_DETECTIONS = "detections"
+_TWO_WHEEL_CLASSES = frozenset({"motorcycle", "bicycle"})
+_RIDER_IOU = 0.12
+
+
+def _bbox_iou(a: list[float] | tuple[float, ...], b: list[float] | tuple[float, ...]) -> float:
+    ax1, ay1, ax2, ay2 = (float(x) for x in a[:4])
+    bx1, by1, bx2, by2 = (float(x) for x in b[:4])
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    aa = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    bb = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    return float(inter / (aa + bb - inter + 1e-9))
+
+
+def _person_sits_on_two_wheeler(
+    person_bbox: list[float] | tuple[float, ...],
+    bike_bbox: list[float] | tuple[float, ...],
+) -> bool:
+    """True when a person box is the rider of an overlapping motorcycle or bicycle."""
+    if _bbox_iou(person_bbox, bike_bbox) >= _RIDER_IOU:
+        return True
+    px1, py1, px2, py2 = (float(x) for x in person_bbox[:4])
+    bx1, by1, bx2, by2 = (float(x) for x in bike_bbox[:4])
+    pcx = (px1 + px2) / 2.0
+    # Rider torso sits above the bike; feet/contact stay near the bike bottom.
+    horiz = bx1 - 0.15 * max(1.0, bx2 - bx1) <= pcx <= bx2 + 0.15 * max(1.0, bx2 - bx1)
+    vertical = py1 <= by2 and py2 >= by1
+    return bool(horiz and vertical and py2 >= by1 + 0.35 * max(1.0, by2 - by1))
+
+
+def rider_person_track_ids(detections: list[dict[str, Any]]) -> set[int]:
+    """Person tracks that overlap a motorcycle or bicycle in the same observation batch."""
+    bikes: list[list[float]] = []
+    people: list[tuple[int, list[float]]] = []
+    for det in detections:
+        cls = str(det.get("stabilized_class") or det.get("class") or "")
+        track_id = det.get("track_id")
+        bbox = det.get("bbox")
+        if track_id is None or not isinstance(bbox, (list, tuple)) or len(bbox) < 4:
+            continue
+        if cls in _TWO_WHEEL_CLASSES:
+            bikes.append([float(x) for x in bbox[:4]])
+        elif cls == "person":
+            people.append((int(track_id), [float(x) for x in bbox[:4]]))
+    riders: set[int] = set()
+    if not bikes:
+        return riders
+    for track_id, person_bbox in people:
+        if any(_person_sits_on_two_wheeler(person_bbox, bike) for bike in bikes):
+            riders.add(track_id)
+    return riders
 
 
 def _to_datetime(timestamp: float) -> datetime:
@@ -161,7 +231,13 @@ class DetectionPipeline:
         metrics: MetricsEngine | None = None,
         *,
         stale_track_gap_sec: float = 5.0,
+        spatial_profile: str = "production",
+        ground_contact_strategy: str = "combined",
     ) -> None:
+        profile = str(spatial_profile or "production")
+        if profile not in SPATIAL_PROFILES:
+            raise ValueError(f"unknown spatial_profile: {profile}")
+        self.spatial_profile = profile
         self._session_factory = session_factory
         self.tracker = tracker or ZonePresenceTracker()
         self.line_tracker = line_tracker or LineCrossingTracker()
@@ -169,17 +245,47 @@ class DetectionPipeline:
         self.metrics = metrics or MetricsEngine()
         self.trajectories = TrajectoryStore()
         self.stale_track_gap_sec = stale_track_gap_sec
+        self._use_ground_contact = profile in {"ground_contact", "combined"}
+        self._use_trajectory = profile in {"trajectory", "combined"}
+        self._use_recovery = profile in {"recovery", "combined"}
+        self._use_crossing = profile in {"crossing", "combined"}
+        self._use_rider = profile in {"rider", "combined"}
+        strategy: StrategyName = (
+            ground_contact_strategy  # type: ignore[assignment]
+            if ground_contact_strategy in {"ema", "median", "timestamp_adaptive", "motion_consistent", "bbox_stable", "combined"}
+            else "combined"
+        )
+        self.ground_contact = GroundContactEstimator(strategy=strategy) if self._use_ground_contact else None
+        self.trajectory_reliability = TrajectoryReliabilityStore() if self._use_trajectory else None
+        self.track_recovery = TrackRecoveryEngine() if self._use_recovery else None
+        self.crossing_verifier = (
+            CrossingVerifier(self.line_tracker) if self._use_crossing else None
+        )
         # Cross-chunk once_per_track dedupe for progressive Video Lab evaluation.
         self._run_fired: dict[str, set[str]] = {}
         self._ref_prev: dict[tuple[str, int], tuple[float, float]] = {}
         self._spatial_seen: set[str] = set()
         self._last_batch_spatial: list[SpatialEvent] = []
         self.last_diagnostics: dict[str, Any] = {}
+        self.last_batch_stages_ms: dict[str, float] = {}
         # Presence/dwell cooldown scoped per (rule_id, track_id) so a new object
         # can alert immediately while the previous one is still cooling down.
         self._rule_track_cooldown: dict[tuple[str, int], datetime] = {}
         # Serialize overlapping live + bus/simulate batches per camera (cooldown TOCTOU).
         self._batch_locks: dict[str, asyncio.Lock] = {}
+
+    def _clear_spatial_camera(self, camera_id: str) -> None:
+        self.tracker.clear_camera(camera_id)
+        self.line_tracker.clear_camera(camera_id)
+        if self.crossing_verifier is not None:
+            self.crossing_verifier.clear_camera(camera_id)
+        if self.ground_contact is not None:
+            self.ground_contact.reset(camera_id)
+        if self.trajectory_reliability is not None:
+            self.trajectory_reliability.clear_camera(camera_id)
+        if self.track_recovery is not None:
+            self.track_recovery.clear_camera(camera_id)
+        self._ref_prev = {k: v for k, v in self._ref_prev.items() if k[0] != camera_id}
 
     def clear_run_dedupe(self, analysis_run_id: str | None = None) -> None:
         """Clear once-per-track fire keys for a run (or all).
@@ -270,6 +376,7 @@ class DetectionPipeline:
         match_sink: list[dict[str, Any]] | None,
     ) -> list[str]:
         metrics_ctx = MetricsContext(scope=metrics_scope, analysis_run_id=analysis_run_id)
+        t_batch = time.perf_counter()
         async with self._session_factory() as session:
             assert isinstance(session, AsyncSession)
             camera = await session.get(Camera, camera_id)
@@ -307,6 +414,8 @@ class DetectionPipeline:
                 actions_by_rule = {r.id: list(r.actions_json or []) for r in rule_rows}
                 rule_row_by_id = {r.id: r for r in rule_rows}
                 cond_sources = [dict(r.conditions_json or {}) for r in rule_rows]
+
+            t_db = time.perf_counter()
 
             # Dwell thresholds per zone from rules (max among dwell/presence rules)
             dwell_by_zone: dict[str, float] = {}
@@ -360,6 +469,18 @@ class DetectionPipeline:
             last_at: datetime | None = None
 
             frame_rejections: list[dict[str, Any]] = []
+            if self.track_recovery is not None and valid:
+                ts = float(valid[0].get("timestamp") or 0.0)
+                valid = self.track_recovery.observe_batch(
+                    camera_id=camera_id,
+                    timestamp=ts,
+                    detections=valid,
+                )
+            rider_tracks = (
+                confirmed_rider_person_ids(valid)
+                if self._use_rider
+                else rider_person_track_ids(valid)
+            )
             for detection in valid:
                 if str(detection.get("camera_id")) != camera_id:
                     continue
@@ -395,20 +516,81 @@ class DetectionPipeline:
                 spatial: list[SpatialEvent] = []
 
                 ref_key = (camera_id, track_id_int)
+                contact_uncertainty = 0.0
+                observation_gap_sec = 0.0
+                identity_confidence = 1.0
                 try:
-                    ref = build_reference(
-                        bbox,
-                        frame_size,
-                        object_class=object_class,
-                        previous_stabilized=self._ref_prev.get(ref_key),
-                    )
-                    point = ref.stabilized
-                    raw_point = ref.raw
+                    if self.ground_contact is not None:
+                        estimate = self.ground_contact.estimate(
+                            camera_id=camera_id,
+                            track_id=track_id_int,
+                            bbox=bbox,
+                            frame_size=frame_size,
+                            timestamp=float(detection["timestamp"]),
+                            object_class=object_class,
+                            observed=bool(observed),
+                        )
+                        point = estimate.estimated_ground_contact
+                        raw_point = estimate.raw_reference_point
+                        contact_uncertainty = float(estimate.reference_point_uncertainty)
+                        ref = ReferencePoint(
+                            raw=raw_point,
+                            stabilized=point,
+                            geometry_kind="estimated",
+                            family=estimate.family,
+                        )
+                    else:
+                        ref = build_reference(
+                            bbox,
+                            frame_size,
+                            object_class=object_class,
+                            previous_stabilized=self._ref_prev.get(ref_key),
+                        )
+                        point = ref.stabilized
+                        raw_point = ref.raw
                     self._ref_prev[ref_key] = point
                 except ValueError:
                     point = None
                     raw_point = None
                     ref = None
+
+                if self.trajectory_reliability is not None and point is not None:
+                    box_t = (
+                        float(bbox[0]),
+                        float(bbox[1]),
+                        float(bbox[2]),
+                        float(bbox[3]),
+                    )
+                    rel = self.trajectory_reliability.observe(
+                        camera_id=camera_id,
+                        track_id=track_id_int,
+                        timestamp=float(detection["timestamp"]),
+                        raw=raw_point or point,
+                        stabilized=point,
+                        bbox=box_t,
+                        observed=bool(observed),
+                    )
+                    observation_gap_sec = float(rel.last_gap_sec or 0.0)
+                    if rel.continuity == "lost":
+                        identity_confidence = 0.35
+                    elif rel.occluded:
+                        identity_confidence = 0.70
+                    if raw_point is not None and point is not None:
+                        drift = (
+                            (raw_point[0] - point[0]) ** 2 + (raw_point[1] - point[1]) ** 2
+                        ) ** 0.5
+                        contact_uncertainty = max(contact_uncertainty, min(1.0, drift / 0.04))
+                    # Trajectory stabilization: if the current box jump is inconsistent
+                    # with recent observed motion, keep the last confirmed contact for
+                    # spatial tests. Predicted samples never become the event point.
+                    observed_pts = [o for o in rel.observations if o.observed]
+                    if (
+                        observed
+                        and rel.direction_consistency < 0.15
+                        and contact_uncertainty >= 0.55
+                        and len(observed_pts) >= 2
+                    ):
+                        point = observed_pts[-2].stabilized
 
                 traj_pts: tuple[tuple[float, float], ...] = ()
                 if point is not None and observed:
@@ -424,7 +606,10 @@ class DetectionPipeline:
                     traj_pts = tuple(traj.recent_points(8))
 
                 for zone in enabled_zones:
-                    inside = detection_in_zone(bbox, frame_size, zone.points_json)
+                    if self._use_ground_contact and point is not None:
+                        inside = point_in_polygon(point, zone.points_json)
+                    else:
+                        inside = detection_in_zone(bbox, frame_size, zone.points_json)
                     dwell_thr = dwell_by_zone.get(zone.id)
                     transitions = self.tracker.update(
                         camera_id=camera_id,
@@ -435,6 +620,7 @@ class DetectionPipeline:
                         at=at,
                         dwell_threshold_sec=dwell_thr,
                         point=point,
+                        bbox=tuple(float(v) for v in bbox[:4]) if bbox is not None and len(bbox) >= 4 else None,
                     )
                     for tr in transitions:
                         if tr.kind == "zone_presence":
@@ -446,9 +632,9 @@ class DetectionPipeline:
                             self._spatial_seen.add(tr.occurrence_id)
                         confirm = None
                         if tr.kind == "zone_enter":
-                            confirm = "outside_to_inside"
+                            confirm = tr.reason or "outside_to_inside"
                         elif tr.kind == "appeared_inside":
-                            confirm = "first_observation_inside"
+                            confirm = tr.reason or "first_observation_inside"
                         elif tr.kind == "track_lost":
                             confirm = "tracking_loss_without_exit"
                         spatial.append(
@@ -481,29 +667,61 @@ class DetectionPipeline:
                 if point is not None:
                     slack = edge_slack_from_bbox(bbox, frame_size)
                     for ln in enabled_lines:
-                        cross = self.line_tracker.update(
-                            camera_id=camera_id,
-                            track_id=track_id_int,
-                            line_id=ln.id,
-                            points=list(ln.points_json or []),
-                            point=point,
-                            at=at,
-                            observed=bool(observed),
-                            edge_slack=slack,
-                        )
-                        for rej in self.line_tracker.last_rejections:
-                            frame_rejections.append(
-                                {
-                                    "line_id": rej.line_id,
-                                    "track_id": track_id_int,
-                                    "reason": rej.rejection_reason,
-                                    "point": rej.point,
-                                    "prev_point": rej.prev_point,
-                                    "direction": rej.direction,
-                                    "frame_seq": frame_seq,
-                                }
+                        if self.crossing_verifier is not None:
+                            verified = self.crossing_verifier.update(
+                                camera_id=camera_id,
+                                track_id=track_id_int,
+                                line_id=ln.id,
+                                points=list(ln.points_json or []),
+                                point=point,
+                                at=at,
+                                observed=bool(observed),
+                                uncertainty=contact_uncertainty,
+                                observation_gap_sec=observation_gap_sec,
+                                identity_confidence=identity_confidence,
+                                predicted_only=not bool(observed),
                             )
+                            cross = verified.transition
+                            if verified.rejection_reason:
+                                frame_rejections.append(
+                                    {
+                                        "line_id": ln.id,
+                                        "track_id": track_id_int,
+                                        "reason": verified.rejection_reason,
+                                        "point": verified.point,
+                                        "prev_point": verified.prev_point,
+                                        "state": verified.state,
+                                        "frame_seq": frame_seq,
+                                    }
+                                )
+                        else:
+                            cross = self.line_tracker.update(
+                                camera_id=camera_id,
+                                track_id=track_id_int,
+                                line_id=ln.id,
+                                points=list(ln.points_json or []),
+                                point=point,
+                                at=at,
+                                observed=bool(observed),
+                                edge_slack=slack,
+                            )
+                            for rej in self.line_tracker.last_rejections:
+                                frame_rejections.append(
+                                    {
+                                        "line_id": rej.line_id,
+                                        "track_id": track_id_int,
+                                        "reason": rej.rejection_reason,
+                                        "point": rej.point,
+                                        "prev_point": rej.prev_point,
+                                        "direction": rej.direction,
+                                        "frame_seq": frame_seq,
+                                    }
+                                )
                         if cross is None:
+                            continue
+                        # A rider is one road user. Count the motorcycle/bicycle crossing,
+                        # not a second person crossing from the overlapping rider box.
+                        if object_class == "person" and track_id_int in rider_tracks:
                             continue
                         if cross.occurrence_id in self._spatial_seen:
                             continue
@@ -541,6 +759,14 @@ class DetectionPipeline:
                     "rejections": frame_rejections[-50:],
                     "spatial_count": len(all_spatial),
                 }
+                try:
+                    from reliability_trace import snapshot, trace_enabled
+
+                    if trace_enabled():
+                        self.last_diagnostics["reliability_trace"] = snapshot()[-80:]
+                        self.last_diagnostics["reliability_trace_enabled"] = True
+                except Exception:
+                    pass
 
                 # Leaving a zone clears per-track presence/dwell cooldown so a later
                 # re-entry can alert again without waiting out the previous stay.
@@ -1004,10 +1230,13 @@ class DetectionPipeline:
                         created_ids.append(event_id)
 
                 if finalize:
-                    self.line_tracker.clear_camera(camera_id)
+                    self._clear_spatial_camera(camera_id)
                     if analysis_run_id:
                         self.clear_run_dedupe(analysis_run_id)
 
+            t_eval = time.perf_counter()
+            t_metrics = t_eval
+            t_commit = t_eval
             if match_sink is None:
                 try:
                     await self.metrics.ingest(
@@ -1029,7 +1258,18 @@ class DetectionPipeline:
                         "metrics_ingest_failed camera=%s scope=%s", camera_id, metrics_scope
                     )
 
+                t_metrics = time.perf_counter()
                 await session.commit()
+                t_commit = time.perf_counter()
+            else:
+                t_commit = time.perf_counter()
+            self.last_batch_stages_ms = {
+                "db_load": round((t_db - t_batch) * 1000.0, 2),
+                "spatial_rules": round((t_eval - t_db) * 1000.0, 2),
+                "metrics": round((t_metrics - t_eval) * 1000.0, 2),
+                "db_commit": round((t_commit - t_metrics) * 1000.0, 2),
+                "batch_total": round((t_commit - t_batch) * 1000.0, 2),
+            }
             self._last_batch_spatial = list(all_spatial)
             if created_ids:
                 logger.info(
@@ -1226,7 +1466,7 @@ class DetectionPipeline:
 
             await session.commit()
 
-        self.line_tracker.clear_camera(camera_id)
+        self._clear_spatial_camera(camera_id)
         if analysis_run_id:
             self.clear_run_dedupe(analysis_run_id)
         return created_ids

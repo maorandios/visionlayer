@@ -151,6 +151,7 @@ class STrack:
     state: str = "tracked"  # tracked | lost | removed
     start_frame: int = 0
     frames_seen: int = 1
+    last_timestamp: float | None = None
 
     @property
     def tlbr(self) -> np.ndarray:
@@ -179,6 +180,11 @@ class ByteTrackerCore:
         self.frame_rate = max(1.0, float(frame_rate))
         self.buffer_size = max(1, int(self.frame_rate / 30.0 * config.lost_track_buffer))
         self.max_time_lost = self.buffer_size
+        if config.lost_track_seconds is not None and config.lost_track_seconds > 0:
+            self.lost_seconds = float(config.lost_track_seconds)
+        else:
+            self.lost_seconds = float(config.lost_track_buffer) / 30.0
+        self._last_timestamp: float | None = None
         self.frame_id = 0
         self._next_id_local = 1
         self._id_factory = id_factory
@@ -193,6 +199,7 @@ class ByteTrackerCore:
         self.tracked = []
         self.lost = []
         self.stats = TrackStats()
+        self._last_timestamp = None
 
     def _alloc_id(self) -> int:
         if self._id_factory is not None:
@@ -206,9 +213,12 @@ class ByteTrackerCore:
         boxes_xyxy: np.ndarray,
         scores: np.ndarray,
         class_name: str | list[str] | tuple[str, ...] = "object",
+        timestamp: float | None = None,
     ) -> list[STrack]:
         """Associate detections. ``class_name`` may be a single label or per-det list."""
         self.frame_id += 1
+        if timestamp is not None:
+            self._last_timestamp = float(timestamp)
         if boxes_xyxy.size == 0:
             boxes_xyxy = np.zeros((0, 4), dtype=np.float32)
             scores = np.zeros((0,), dtype=np.float32)
@@ -260,6 +270,27 @@ class ByteTrackerCore:
             )
             matched_ids.add(track.track_id)
 
+        # Conservative recovery: a lost track may reclaim one unmatched high
+        # detection only when the pairing is unique. Ambiguous nearby objects
+        # are left unmatched so two vehicles are not swapped onto one identity.
+        if self.config.recover_lost_tracks:
+            unmatched_high = [idet for idet in u_det_h]
+            lost_pool = [
+                track
+                for track in track_pool
+                if track.state == "lost" and track.track_id not in matched_ids
+            ]
+            recovered = self._recover_lost(lost_pool, dets_high, unmatched_high)
+            recovered_dets: set[int] = set()
+            for track, idet in recovered:
+                self._apply_detection(
+                    track, dets_high[idet], float(scores_high[idet]), names_high[idet]
+                )
+                matched_ids.add(track.track_id)
+                recovered_dets.add(idet)
+            if recovered_dets:
+                u_det_h = [idet for idet in u_det_h if idet not in recovered_dets]
+
         # Mark unmatched as lost / bump time_since_update
         for track in track_pool:
             if track.track_id in matched_ids:
@@ -285,6 +316,7 @@ class ByteTrackerCore:
                 state="tracked",
                 start_frame=self.frame_id,
                 frames_seen=1,
+                last_timestamp=self._last_timestamp,
             )
             self.stats.creations += 1
             self.stats.unique_ids.add(tid)
@@ -297,7 +329,7 @@ class ByteTrackerCore:
         for track in track_pool:
             if track.state == "removed":
                 continue
-            if track.time_since_update > self.max_time_lost:
+            if self._is_expired(track):
                 track.state = "removed"
                 self.stats.lifetimes.append(max(1, self.frame_id - track.start_frame + 1))
                 continue
@@ -327,9 +359,59 @@ class ByteTrackerCore:
         track.time_since_update = 0
         track.state = "tracked"
         track.frames_seen += 1
+        track.last_timestamp = self._last_timestamp
         if class_name:
             # Raw observation label; adapter may stabilize separately.
             track.class_name = str(class_name)
+
+    def _is_expired(self, track: STrack) -> bool:
+        if track.time_since_update <= 0:
+            return False
+        if (
+            self._last_timestamp is not None
+            and track.last_timestamp is not None
+            and self.lost_seconds > 0
+        ):
+            return (self._last_timestamp - track.last_timestamp) > self.lost_seconds
+        return track.time_since_update > self.max_time_lost
+
+    def _recover_lost(
+        self,
+        lost_tracks: list[STrack],
+        dets: np.ndarray,
+        unmatched_high: list[int],
+    ) -> list[tuple[STrack, int]]:
+        if not lost_tracks or not unmatched_high or dets.size == 0:
+            return []
+        track_boxes = np.stack([t.tlbr for t in lost_tracks], axis=0)
+        det_boxes = dets[unmatched_high]
+        ious = iou_batch(track_boxes, det_boxes)
+        t_cx = 0.5 * (track_boxes[:, 0] + track_boxes[:, 2])
+        t_cy = 0.5 * (track_boxes[:, 1] + track_boxes[:, 3])
+        d_cx = 0.5 * (det_boxes[:, 0] + det_boxes[:, 2])
+        d_cy = 0.5 * (det_boxes[:, 1] + det_boxes[:, 3])
+        t_diag = np.sqrt(
+            np.clip(track_boxes[:, 2] - track_boxes[:, 0], 1.0, None) ** 2
+            + np.clip(track_boxes[:, 3] - track_boxes[:, 1], 1.0, None) ** 2
+        )
+        d_diag = np.sqrt(
+            np.clip(det_boxes[:, 2] - det_boxes[:, 0], 1.0, None) ** 2
+            + np.clip(det_boxes[:, 3] - det_boxes[:, 1], 1.0, None) ** 2
+        )
+        dist = np.sqrt((t_cx[:, None] - d_cx[None, :]) ** 2 + (t_cy[:, None] - d_cy[None, :]) ** 2)
+        max_dist = 0.45 * (t_diag[:, None] + d_diag[None, :])
+        cand = (ious >= 0.15) | ((ious >= 0.05) & (dist <= max_dist))
+        track_hits = cand.sum(axis=1)
+        det_hits = cand.sum(axis=0)
+        recovered: list[tuple[STrack, int]] = []
+        for ti, track in enumerate(lost_tracks):
+            if int(track_hits[ti]) != 1:
+                continue
+            di = int(np.flatnonzero(cand[ti])[0])
+            if int(det_hits[di]) != 1:
+                continue
+            recovered.append((track, unmatched_high[di]))
+        return recovered
 
     def _associate(
         self,

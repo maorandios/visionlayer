@@ -12,6 +12,8 @@ logger = logging.getLogger(__name__)
 _lock = threading.Lock()
 _paused_indexing = False
 _last_reason_he: str | None = None
+_vram_cache: tuple[float, float | None, float | None] | None = None
+_VRAM_CACHE_SEC = 1.0
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,14 @@ MIN_VRAM_FREE_MB = float(os.environ.get("VL_GUARD_MIN_VRAM_FREE_MB", "400"))
 
 
 def _nvidia_vram() -> tuple[float | None, float | None]:
+    """Return GPU memory from nvidia-smi, cached briefly to avoid process-spawn storms."""
+    global _vram_cache
+    import time
+
+    now = time.monotonic()
+    cached = _vram_cache
+    if cached is not None and (now - cached[0]) < _VRAM_CACHE_SEC:
+        return cached[1], cached[2]
     try:
         import subprocess
 
@@ -50,9 +60,11 @@ def _nvidia_vram() -> tuple[float | None, float | None]:
             timeout=2,
         ).strip()
         used, total = [x.strip() for x in r.split(",")[:2]]
-        return float(used), float(total)
+        pair = (float(used), float(total))
     except Exception:
-        return None, None
+        pair = (None, None)
+    _vram_cache = (now, pair[0], pair[1])
+    return pair
 
 
 def snapshot(*, semantic_root: str | None = None) -> ResourceSnapshot:

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Protocol
+from dataclasses import dataclass, field
+from typing import Any, Protocol
 
 from detectors.base import RawDetection
 
@@ -19,6 +19,12 @@ class TrackedDetection:
     object_family: str | None = None
     tracking_state: str = "tracked"
     observed: bool = True  # False for pure predictions (must not confirm spatial events)
+    first_seen_timestamp: float | None = None
+    last_observed_timestamp: float | None = None
+    observation_age: int = 0
+    is_observed: bool = True
+    is_predicted: bool = False
+    trajectory_history: tuple[tuple[float, float, float], ...] = field(default_factory=tuple)
 
 
 class Tracker(Protocol):
@@ -30,6 +36,7 @@ class Tracker(Protocol):
         *,
         frame_size: tuple[int, int] | None = None,
         timestamp: float | None = None,
+        frame: Any | None = None,
     ) -> list[TrackedDetection]: ...
 
     def reset(self) -> None: ...

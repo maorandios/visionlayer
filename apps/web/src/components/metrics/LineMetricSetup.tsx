@@ -59,6 +59,7 @@ type Props = {
   /** Rule wizard embeds setup — hides redundant back button. */
   embedded?: boolean;
   variant?: LineSetupVariant;
+  confirmLabel?: string;
 };
 
 function pluralHe(objectType: VisionObjectType): string {
@@ -86,6 +87,7 @@ export function LineMetricSetup({
   onComplete,
   embedded = false,
   variant = "metric",
+  confirmLabel = "שמור והמשך",
 }: Props) {
   const { token } = useAuth();
   const bg = useSnapshotUrl(cameraId);
@@ -547,7 +549,7 @@ export function LineMetricSetup({
               onClick={() => void saveAndContinue()}
               data-testid="line-metric-save"
             >
-              {saving ? "שומר…" : "שמור והמשך"}
+              {saving ? "שומר…" : confirmLabel}
             </Button>
           </div>
         </>

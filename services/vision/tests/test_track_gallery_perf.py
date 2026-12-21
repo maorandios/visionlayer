@@ -214,7 +214,9 @@ def test_onnx_runtime_receives_configured_threads(monkeypatch: pytest.MonkeyPatc
         det._class_filter = frozenset({"person"})
         det._session = None
         # Match YoloxOnnxDetector.__init__ — required by _load() provider resolution.
-        det._execution_provider = None
+        # Force CPU so this thread-wiring test does not depend on the persisted
+        # live detector provider or on CUDA being present in the mocked runtime.
+        det._execution_provider = "cpu"
         det._provider_info = None
         det._load()
         assert captured["intra"] == 3

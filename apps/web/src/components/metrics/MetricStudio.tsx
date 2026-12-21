@@ -18,24 +18,62 @@ import {
 } from "@/lib/vision-capabilities";
 import { useAuth } from "@/providers/AuthProvider";
 
-const CATEGORIES: { id: string; label: string; types: MetricDefType[] }[] = [
+const CATEGORIES: { id: string; label: string; hint: string; types: MetricDefType[] }[] = [
   {
     id: "presence",
     label: "נוכחות ותפוסה",
+    hint: "כמה אובייקטים נמצאים עכשיו, או לאורך זמן",
     types: ["camera_objects_current", "occupancy_current", "occupancy_peak", "occupancy_avg", "occupancy_above"],
   },
   {
     id: "movement",
     label: "תנועה וספירה",
+    hint: "כניסות, יציאות וחציות קו או אזור",
     types: ["line_crossings", "entries", "exits", "zone_entries", "zone_exits", "objects_observed", "movement_rate"],
   },
-  { id: "dwell", label: "שהייה", types: ["dwell_avg", "dwell_max", "dwell_active", "dwell_completed_over", "dwell_active_over"] },
-  { id: "trends", label: "מגמות פעילות", types: ["activity_by_bucket", "peak_activity_period", "period_comparison"] },
-  { id: "security", label: "אנליטיקת אבטחה", types: ["alerts_total", "alerts_by_severity", "alerts_by_rule"] },
+  {
+    id: "dwell",
+    label: "שהייה",
+    hint: "כמה זמן אובייקטים נשארים באזור",
+    types: ["dwell_avg", "dwell_max", "dwell_active", "dwell_completed_over", "dwell_active_over"],
+  },
+  {
+    id: "trends",
+    label: "מגמות פעילות",
+    hint: "שינוי, שיא והשוואה לאורך זמן",
+    types: ["activity_by_bucket", "peak_activity_period", "period_comparison"],
+  },
+  {
+    id: "security",
+    label: "אנליטיקת אבטחה",
+    hint: "ספירה ופילוח של התראות תפעוליות",
+    types: ["alerts_total", "alerts_by_severity", "alerts_by_rule"],
+  },
 ];
 
 const THRESHOLD_TYPES = new Set(["occupancy_above", "dwell_completed_over", "dwell_active_over"]);
 const LIVE_TYPES = new Set(["camera_objects_current", "occupancy_current", "dwell_active", "dwell_active_over"]);
+
+const STEPS = [
+  { id: 1, title: "קטגוריה", hint: "בחרו קודם את סוג המדידה." },
+  { id: 2, title: "סוג המדד", hint: "בחרו מה בדיוק יימדד." },
+  { id: 3, title: "אובייקטים", hint: "בחרו אילו אובייקטים ייספרו." },
+  { id: 4, title: "מיקום", hint: "בחרו איפה למדוד על הפריים." },
+  { id: 5, title: "פרמטרים", hint: "קבעו חלון זמן, ואם צריך גם סף." },
+  { id: 6, title: "סקירה", hint: "בדקו את הסיכום ואז שמרו." },
+] as const;
+
+function categoryOf(type: MetricDefType | null | undefined): string | null {
+  if (!type) return null;
+  return CATEGORIES.find((item) => item.types.includes(type))?.id ?? null;
+}
+
+function directionLabel(metricType: MetricDefType | null, direction: "any" | "a_to_b" | "b_to_a" | null): string {
+  if (!direction || direction === "any") return "שני הכיוונים";
+  if (metricType === "entries") return "כיוון כניסה";
+  if (metricType === "exits") return "כיוון יציאה";
+  return direction === "a_to_b" ? "כיוון א" : "כיוון ב";
+}
 
 type Props = {
   cameraId: string;
@@ -67,8 +105,8 @@ export function MetricStudio({
   onGeometryChanged,
 }: Props) {
   const { token } = useAuth();
-  const [step, setStep] = useState(1);
-  const [category, setCategory] = useState<string | null>(null);
+  const [step, setStep] = useState(initial ? 6 : 1);
+  const [category, setCategory] = useState<string | null>(categoryOf(initial?.metric_type));
   const [metricType, setMetricType] = useState<MetricDefType | null>(initial?.metric_type ?? null);
   const [objectType, setObjectType] = useState<VisionObjectType | null>(
     initial?.object_type && initial.object_type !== "any" ? initial.object_type : null,
@@ -88,6 +126,7 @@ export function MetricStudio({
   const [zoneName, setZoneName] = useState("אזור חדש");
   const [editingZone, setEditingZone] = useState(false);
   const [createdLineId, setCreatedLineId] = useState<string | null>(null);
+  const [changingLine, setChangingLine] = useState(false);
   const [localZones, setLocalZones] = useState(zones);
   const [localLines, setLocalLines] = useState(lines);
 
@@ -101,6 +140,10 @@ export function MetricStudio({
   );
   const alerts = Boolean(metricType?.startsWith("alerts_"));
   const needsThreshold = Boolean(metricType && THRESHOLD_TYPES.has(metricType));
+  const visibleSteps = STEPS.filter((item) => !(alerts && item.id === 3));
+  const visibleIndex = Math.max(1, visibleSteps.findIndex((item) => item.id === step) + 1);
+  const lineConfirmed = Boolean(lineId && direction && !changingLine);
+  const cameraWide = Boolean(cfg && cfg.spatial !== "zone" && cfg.spatial !== "line" && !zoneId && !lineId && !drawingZone);
 
   function sharedZone(id: string | null): boolean {
     if (!id) return false;
@@ -223,16 +266,110 @@ export function MetricStudio({
   }
 
   const selectedZone = localZones.find((zone) => zone.id === zoneId);
+  const selectedLine = localLines.find((line) => line.id === lineId);
+  const currentStep = STEPS[step - 1] ?? STEPS[0];
+
+  useEffect(() => {
+    if (step === 6) void loadPreview();
+    // Preview reads the current draft when the review step opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step]);
+
+  function chooseType(nextType: MetricDefType) {
+    setMetricType(nextType);
+    const next = metricTypeConfig(nextType);
+    if (next.spatial === "camera") {
+      setZoneId(null);
+      setLineId(null);
+      setDirection(null);
+      setDrawingZone(false);
+      setChangingLine(false);
+    } else if (next.spatial === "line") {
+      setZoneId(null);
+      setDrawingZone(false);
+      setChangingLine(!(lineId && direction));
+    } else if (next.spatial === "flexible") {
+      setChangingLine(false);
+    } else if (next.spatial === "zone") {
+      setLineId(null);
+      setDirection(null);
+      setChangingLine(false);
+    }
+    if (nextType.startsWith("alerts_")) setObjectType(null);
+  }
+
+  function placeReady(): boolean {
+    if (!cfg) return false;
+    if (cfg.spatial === "camera") return true;
+    if (cfg.spatial === "line") {
+      if (!lineConfirmed) return false;
+      if (cfg.direction === true) return direction === "a_to_b" || direction === "b_to_a";
+      return direction === "any" || direction === "a_to_b" || direction === "b_to_a";
+    }
+    if (cfg.spatial === "zone") return Boolean(zoneId) || draftPoints.length >= 3;
+    if (changingLine) return lineConfirmed;
+    if (lineId) return lineConfirmed;
+    if (zoneId || draftPoints.length >= 3) return true;
+    return cfg.spatial === "flexible" || cfg.spatial === "optional_zone";
+  }
+
+  function stepError(): string | null {
+    if (step === 1 && !category) return "בחרו קטגוריה";
+    if (step === 2 && !metricType) return "בחרו סוג מדד";
+    if (step === 3 && !alerts && !objectType) return "בחרו אובייקטים";
+    if (step === 4 && !placeReady()) return cfg?.spatial === "line" || changingLine ? "אשרו קו וכיוון" : "בחרו מיקום";
+    if (step === 5 && needsThreshold && !(Number(threshold) > 0)) return "הזינו סף חיובי";
+    return null;
+  }
+
+  function goNext() {
+    const problem = stepError();
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setError(null);
+    if (step === 2 && alerts) {
+      setStep(4);
+      return;
+    }
+    if (step === 5) {
+      setStep(6);
+      return;
+    }
+    if (step < 6) setStep(step + 1);
+  }
+
+  function goBack() {
+    setError(null);
+    if (step === 1) {
+      void cancel();
+      return;
+    }
+    if (step === 4 && alerts) {
+      setStep(2);
+      return;
+    }
+    setStep(step - 1);
+  }
 
   return (
-    <div className="flex h-full flex-col gap-3 p-3" dir="rtl" data-testid="metric-studio">
-      <div className="flex items-center justify-between">
-        <p className="text-[13px] text-ink-muted">שלב {step} מתוך 5</p>
-        <button type="button" className="text-[12px] text-ink-faint" onClick={() => void cancel()}>
-          ביטול
-        </button>
+    <div className="flex h-full min-h-0 flex-col" dir="rtl" data-testid="metric-studio">
+      <div className="shrink-0 space-y-2 border-b border-[#303637] px-3 py-3">
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-[13px] text-ink">
+            שלב {visibleIndex} מתוך {visibleSteps.length} · {currentStep.title}
+          </p>
+          <button type="button" className="text-[12px] text-ink-faint" onClick={() => void cancel()}>
+            ביטול
+          </button>
+        </div>
+        <div className="h-0.5 w-full bg-[#1C2021]">
+          <div className="h-0.5 bg-[#58C5A6]" style={{ width: `${(visibleIndex / visibleSteps.length) * 100}%` }} />
+        </div>
+        <p className="text-[12px] text-ink-faint">{currentStep.hint}</p>
       </div>
-
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
       {step === 1 ? (
         <section className="space-y-2" data-testid="metric-step-category">
           <h3 className="text-[15px] text-ink">מה תרצו למדוד?</h3>
@@ -244,37 +381,38 @@ export function MetricStudio({
                 data-testid={`metric-category-${item.id}`}
                 onClick={() => {
                   setCategory(item.id);
-                  setMetricType(null);
+                  setError(null);
+                  if (metricType && !item.types.includes(metricType)) setMetricType(null);
                 }}
-                className={`rounded-[10px] px-3 py-2 text-right text-[13px] ${category === item.id ? "bg-[#1C2021] text-[#58C5A6]" : "bg-[#101213] text-ink"}`}
+                className={`rounded-[10px] px-3 py-2 text-right ${category === item.id ? "bg-[#1C2021]" : "bg-[#101213]"}`}
               >
-                {item.label}
+                <span className={`block text-[13px] ${category === item.id ? "text-[#58C5A6]" : "text-ink"}`}>{item.label}</span>
+                <span className="block text-[12px] text-ink-faint">{item.hint}</span>
               </button>
             ))}
           </div>
-          {category ? (
-            <div className="space-y-2 pt-2">
-              {categoryMetrics.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-testid={`metric-type-${item.id}`}
-                  onClick={() => {
-                    setMetricType(item.id);
-                    setStep(2);
-                  }}
-                  className="w-full rounded-[10px] bg-[#101213] px-3 py-2 text-right"
-                >
-                  <span className="block text-[13px] text-ink">{item.label}</span>
-                  <span className="block text-[12px] text-ink-faint">{item.description}</span>
-                </button>
-              ))}
-            </div>
-          ) : null}
         </section>
       ) : null}
 
       {step === 2 ? (
+        <section className="space-y-2" data-testid="metric-step-type">
+          <h3 className="text-[15px] text-ink">{CATEGORIES.find((item) => item.id === category)?.label ?? "סוג המדד"}</h3>
+          {categoryMetrics.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              data-testid={`metric-type-${item.id}`}
+              onClick={() => chooseType(item.id)}
+              className={`w-full rounded-[10px] px-3 py-2 text-right ${metricType === item.id ? "bg-[#1C2021]" : "bg-[#101213]"}`}
+            >
+              <span className={`block text-[13px] ${metricType === item.id ? "text-[#58C5A6]" : "text-ink"}`}>{item.label}</span>
+              <span className="block text-[12px] text-ink-faint">{item.description}</span>
+            </button>
+          ))}
+        </section>
+      ) : null}
+
+      {step === 3 ? (
         <section className="space-y-2" data-testid="metric-step-object">
           <h3 className="text-[15px] text-ink">אילו אובייקטים למדוד?</h3>
           {alerts ? (
@@ -293,17 +431,19 @@ export function MetricStudio({
               ))}
             </div>
           )}
-          <button type="button" className="rounded-[8px] bg-[#58C5A6] px-3 py-2 text-[13px] text-[#0B0D0E]" onClick={() => setStep(3)}>
-            המשך
-          </button>
         </section>
       ) : null}
 
-      {step === 3 ? (
+      {step === 4 ? (
         <section className="space-y-2" data-testid="metric-step-place">
           <h3 className="text-[15px] text-ink">איפה למדוד?</h3>
           <p className="text-[12px] text-ink-faint">{cameraName}</p>
-          {cfg?.spatial === "camera" ? <p className="text-[13px] text-ink-muted">המדידה חלה על כל שדה הראייה.</p> : null}
+          {cfg?.spatial === "camera" ? <p className="text-[13px] text-ink-muted">המדידה חלה על כל שדה הראייה. אין צורך לבחור אזור או קו.</p> : null}
+          {cfg?.spatial === "zone" ? <p className="text-[13px] text-ink-muted">בחרו אזור קיים, או ציירו אזור חדש על הפריים.</p> : null}
+          {cfg?.spatial === "line" ? <p className="text-[13px] text-ink-muted">בחרו קו קיים או ציירו קו חדש, בחרו כיוון, ואז אשרו את הקו.</p> : null}
+          {cfg?.spatial === "optional_zone" || cfg?.spatial === "flexible" ? (
+            <p className="text-[13px] text-ink-muted">אפשר למדוד את כל המצלמה, או לבחור אזור{cfg.spatial === "flexible" ? " או קו" : ""}.</p>
+          ) : null}
           {cfg?.spatial === "zone" || cfg?.spatial === "optional_zone" || cfg?.spatial === "flexible" ? (
             <div className="space-y-1">
               {cfg.spatial !== "zone" ? (
@@ -312,9 +452,11 @@ export function MetricStudio({
                   onClick={() => {
                     setZoneId(null);
                     setLineId(null);
+                    setDirection(null);
                     setDrawingZone(false);
+                    setChangingLine(false);
                   }}
-                  className="w-full rounded-[8px] bg-[#101213] px-3 py-2 text-right text-[13px] text-ink"
+                  className={`w-full rounded-[8px] px-3 py-2 text-right text-[13px] ${cameraWide ? "bg-[#1C2021] text-[#58C5A6]" : "bg-[#101213] text-ink"}`}
                 >
                   כל המצלמה
                 </button>
@@ -326,9 +468,11 @@ export function MetricStudio({
                   onClick={() => {
                     setZoneId(zone.id);
                     setLineId(null);
+                    setDirection(null);
                     setDrawingZone(false);
                     setEditingZone(false);
                     setDraftPoints([]);
+                    setChangingLine(false);
                   }}
                   className={`w-full rounded-[8px] px-3 py-2 text-right text-[13px] ${zoneId === zone.id ? "bg-[#1C2021] text-[#58C5A6]" : "bg-[#101213] text-ink"}`}
                 >
@@ -376,67 +520,59 @@ export function MetricStudio({
               <PolygonEditor points={draftPoints} onChange={setDraftPoints} />
             </div>
           ) : null}
-          {cfg?.spatial === "line" || (cfg?.spatial === "flexible" && !zoneId) ? (
-            <div data-testid="metric-line-setup">
-              {cfg.spatial === "flexible" ? <p className="text-[12px] text-ink-faint">או בחרו קו קיים / ציירו קו חדש.</p> : null}
-              {localLines.map((line) => (
-                <button
-                  key={line.id}
-                  type="button"
-                  onClick={() => {
-                    setLineId(line.id);
+          {cfg?.spatial === "flexible" && !zoneId && !changingLine && !lineConfirmed ? (
+            <button
+              type="button"
+              className="w-full rounded-[8px] bg-[#101213] px-3 py-2 text-right text-[13px] text-[#58C5A6]"
+              onClick={() => {
+                setZoneId(null);
+                setChangingLine(true);
+              }}
+            >
+              מדידה על קו
+            </button>
+          ) : null}
+          {cfg?.spatial === "line" || (cfg?.spatial === "flexible" && (changingLine || lineConfirmed)) ? (
+            <div className="space-y-2" data-testid="metric-line-setup">
+              {lineConfirmed ? (
+                <div className="rounded-[10px] bg-[#101213] px-3 py-3" data-testid="metric-line-summary">
+                  <p className="text-[13px] text-ink">{selectedLine?.name ?? "קו נבחר"}</p>
+                  <p className="mt-1 text-[12px] text-ink-faint">{directionLabel(metricType, direction)}</p>
+                  {lineId && sharedLine(lineId) ? (
+                    <p className="mt-1 text-[12px] text-ink-faint">הקו משותף. הגאומטריה לא תשתנה מכאן.</p>
+                  ) : null}
+                  <button type="button" className="mt-2 text-[12px] text-[#58C5A6]" onClick={() => setChangingLine(true)}>
+                    שינוי הקו
+                  </button>
+                </div>
+              ) : (
+                <LineMetricSetup
+                  mode={metricType === "entries" ? "entry" : metricType === "exits" ? "exit" : "crossing"}
+                  cameraId={cameraId}
+                  objectType={objectType ?? "person"}
+                  contextTitle={cfg.label}
+                  existingLines={localLines}
+                  initialLineId={lineId}
+                  initialDirection={direction}
+                  embedded
+                  confirmLabel="אישור הקו"
+                  onComplete={(result) => {
+                    setLineId(result.lineId);
+                    setDirection(result.direction);
                     setZoneId(null);
+                    setChangingLine(false);
+                    if (result.created) setCreatedLineId(result.lineId);
+                    setLocalLines((rows) => (rows.some((row) => row.id === result.line.id) ? rows : [...rows, result.line]));
+                    onGeometryChanged?.();
                   }}
-                  className={`mb-1 w-full rounded-[8px] px-3 py-2 text-right text-[13px] ${lineId === line.id ? "bg-[#1C2021] text-[#58C5A6]" : "bg-[#101213] text-ink"}`}
-                >
-                  {line.name}
-                  {sharedLine(line.id) ? " · משותף" : ""}
-                </button>
-              ))}
-              <LineMetricSetup
-                mode={metricType === "entries" ? "entry" : metricType === "exits" ? "exit" : "crossing"}
-                cameraId={cameraId}
-                objectType={objectType ?? "person"}
-                contextTitle={cfg.label}
-                existingLines={localLines}
-                initialLineId={lineId}
-                initialDirection={direction}
-                embedded
-                onComplete={(result) => {
-                  setLineId(result.lineId);
-                  setDirection(result.direction);
-                  setZoneId(null);
-                  if (result.created) setCreatedLineId(result.lineId);
-                  setLocalLines((rows) => (rows.some((row) => row.id === result.line.id) ? rows : [...rows, result.line]));
-                  onGeometryChanged?.();
-                }}
-              />
-              {lineId && sharedLine(lineId) ? (
-                <p className="text-[12px] text-ink-faint">הקו משותף. אפשר לבחור כיוון בלי לשנות את הגאומטריה.</p>
-              ) : null}
+                />
+              )}
             </div>
           ) : null}
-          {cfg?.spatial === "line" || lineId ? (
-            <div className="flex gap-2" data-testid="metric-direction">
-              {(["a_to_b", "b_to_a", "any"] as const).map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  onClick={() => setDirection(item)}
-                  className={`rounded-[8px] px-2 py-1 text-[12px] ${direction === item ? "bg-[#1C2021] text-[#58C5A6]" : "bg-[#101213] text-ink"}`}
-                >
-                  {item === "any" ? "שני הכיוונים" : item === "a_to_b" ? "כיוון א" : "כיוון ב"}
-                </button>
-              ))}
-            </div>
-          ) : null}
-          <button type="button" className="rounded-[8px] bg-[#58C5A6] px-3 py-2 text-[13px] text-[#0B0D0E]" onClick={() => setStep(4)}>
-            המשך
-          </button>
         </section>
       ) : null}
 
-      {step === 4 ? (
+      {step === 5 ? (
         <section className="space-y-2" data-testid="metric-step-params">
           <h3 className="text-[15px] text-ink">פרמטרי מדידה</h3>
           {metricType && LIVE_TYPES.has(metricType) ? (
@@ -458,26 +594,17 @@ export function MetricStudio({
               <input className="mt-1 w-full rounded-[8px] bg-[#1C2021] px-2 py-2 text-ink" value={threshold} onChange={(e) => setThreshold(e.target.value)} />
             </label>
           ) : null}
-          <button
-            type="button"
-            className="rounded-[8px] bg-[#58C5A6] px-3 py-2 text-[13px] text-[#0B0D0E]"
-            onClick={() => {
-              setStep(5);
-              void loadPreview();
-            }}
-          >
-            המשך
-          </button>
         </section>
       ) : null}
 
-      {step === 5 ? (
+      {step === 6 ? (
         <section className="space-y-2" data-testid="metric-step-review">
           <h3 className="text-[15px] text-ink">סקירה ותצוגה</h3>
           <input className="w-full rounded-[8px] bg-[#1C2021] px-2 py-2 text-[13px] text-ink" value={name} placeholder={cfg?.label} onChange={(e) => setName(e.target.value)} />
           <p className="text-[13px] text-ink-muted">
-            {cfg?.label} · {cameraName} · {objectType ? OBJECT_TYPE_LABELS[objectType] : "התראות"} · {WINDOW_LABELS[windowId] ?? windowId}
+            {cfg?.label} · {cameraName} · {alerts ? "התראות" : objectType ? OBJECT_TYPE_LABELS[objectType] : "—"} · {WINDOW_LABELS[windowId] ?? windowId}
             {needsThreshold ? ` · סף ${threshold}` : ""}
+            {selectedZone ? ` · ${selectedZone.name}` : selectedLine ? ` · ${selectedLine.name} · ${directionLabel(metricType, direction)}` : " · כל הפריים"}
           </p>
           <p className="text-[13px] text-ink" data-testid="metric-preview">
             {preview ?? "בודק אם יש ערך אמיתי…"}
@@ -486,12 +613,24 @@ export function MetricStudio({
             <input type="checkbox" checked={showOnCanvas} onChange={(e) => setShowOnCanvas(e.target.checked)} />
             הצגה על הפריים
           </label>
-          {error ? <p className="text-[12px] text-[#E5484D]">{error}</p> : null}
-          <button type="button" disabled={saving} className="w-full rounded-[8px] bg-[#58C5A6] px-3 py-2 text-[13px] text-[#0B0D0E]" onClick={() => void save()}>
-            שמירה
-          </button>
         </section>
       ) : null}
+        {error ? <p className="text-[12px] text-[#E5484D]">{error}</p> : null}
+      </div>
+      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#303637] px-3 py-3">
+        <button type="button" data-testid="metric-back" className="rounded-[8px] px-3 py-2 text-[13px] text-ink-muted" onClick={goBack}>
+          {step === 1 ? "ביטול" : "חזרה"}
+        </button>
+        {step < 6 ? (
+          <button type="button" data-testid="metric-next" className="rounded-[8px] bg-[#58C5A6] px-4 py-2 text-[13px] text-[#0B0D0E]" onClick={goNext}>
+            המשך
+          </button>
+        ) : (
+          <button type="button" data-testid="metric-save" disabled={saving} className="rounded-[8px] bg-[#58C5A6] px-4 py-2 text-[13px] text-[#0B0D0E]" onClick={() => void save()}>
+            שמירה
+          </button>
+        )}
+      </div>
     </div>
   );
 }

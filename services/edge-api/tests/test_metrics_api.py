@@ -24,7 +24,9 @@ async def _setup(client: AsyncClient, headers: dict) -> None:
 
 
 def _det(cls: str, track_id: int, ts: float, *, inside: bool) -> dict:
-    bbox = [900, 500, 1000, 560] if inside else [10, 10, 60, 60]
+    # Distinct boxes so simultaneous cars are not treated as one overlapping detection.
+    shift = (int(track_id) - 1) * 140
+    bbox = [900 + shift, 500, 1000 + shift, 560] if inside else [10 + shift, 10, 60 + shift, 60]
     return {
         "camera_id": "cam_01",
         "class": cls,

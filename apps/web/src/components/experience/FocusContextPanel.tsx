@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertEvidencePanel } from "@/components/control/AlertEvidencePanel";
 import { ExperienceAlerts } from "@/components/experience/ExperienceAlerts";
 import { MetricDetail } from "@/components/metrics/MetricDetail";
@@ -11,7 +11,7 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { t } from "@/i18n/he";
 import { api } from "@/lib/api";
 import { type FeedSeverity } from "@/lib/live-intelligence";
-import { availabilityLabel, formatMetricValue, unitLabel, WINDOW_LABELS } from "@/lib/metric-display";
+import { availabilityLabel, formatMetricValue, unitLabel, WINDOW_LABELS, windowToPreset } from "@/lib/metric-display";
 import type { MetricDefinition, MetricReading } from "@/lib/metric-wizard/types";
 import type { EventItem, LiveStatus } from "@/lib/types";
 import { loadAnalyticsWidgets, loadCanvasMetrics, saveAnalyticsWidgets, saveCanvasMetrics } from "@/lib/workspace-prefs";
@@ -62,6 +62,8 @@ export function FocusContextPanel(props: Props) {
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [metrics, setMetrics] = useState<MetricDefinition[]>([]);
   const [readings, setReadings] = useState<Record<string, MetricReading>>({});
+  const [rowWindows, setRowWindows] = useState<Record<string, string>>({});
+  const rowWindowsRef = useRef<Record<string, string>>({});
   const [detailId, setDetailId] = useState<string | null>(null);
   const [canvasOrder, setCanvasOrder] = useState<string[] | null>(null);
   const [diag, setDiag] = useState<LiveDiag | null>(null);
@@ -77,6 +79,8 @@ export function FocusContextPanel(props: Props) {
     setEvidenceId(null);
     setDetailId(null);
     setTab("alerts");
+    setRowWindows({});
+    rowWindowsRef.current = {};
   }, [props.cameraId]);
 
   useEffect(() => {
@@ -115,6 +119,23 @@ export function FocusContextPanel(props: Props) {
           if (item.definition_id) next[item.definition_id] = item;
         }
         setReadings(next);
+        const overrides = Object.entries(rowWindowsRef.current);
+        if (overrides.length === 0) return;
+        void Promise.all(
+          overrides.map(async ([id, windowId]) => {
+            const row = await api.metrics.reading(token, id, windowId).catch(() => null);
+            return [id, row] as const;
+          }),
+        ).then((rows) => {
+          if (!active) return;
+          setReadings((prev) => {
+            const merged = { ...prev };
+            for (const [id, row] of rows) {
+              if (row) merged[id] = row;
+            }
+            return merged;
+          });
+        });
       }).catch(() => {
         if (active) setReadings({});
       });
@@ -204,10 +225,19 @@ export function FocusContextPanel(props: Props) {
     props.onCanvasChange();
   }
 
-  function setWindow(id: string, windowId: "15m" | "1h" | "24h") {
+  function setWindow(id: string, windowId: "15m" | "1h" | "24h" | "today") {
+    const preset = windowToPreset(windowId);
+    const next = { ...rowWindowsRef.current, [id]: preset };
+    rowWindowsRef.current = next;
+    setRowWindows(next);
     const widgets = loadAnalyticsWidgets().filter((item) => item.id !== id);
-    widgets.push({ id, cameraId: props.cameraId, size: "compact", windowId });
+    widgets.push({ id, cameraId: props.cameraId, size: "compact", windowId: windowId === "today" ? "24h" : windowId });
     saveAnalyticsWidgets(widgets);
+    if (token) {
+      void api.metrics.reading(token, id, preset).then((row) => {
+        setReadings((prev) => ({ ...prev, [id]: row }));
+      }).catch(() => undefined);
+    }
     props.onCanvasChange();
   }
 
@@ -229,7 +259,7 @@ export function FocusContextPanel(props: Props) {
             />
           </div>
         ) : editor?.kind === "metric" ? (
-          <div className="min-h-0 flex-1 overflow-y-auto p-3">
+          <div className="min-h-0 flex-1 overflow-hidden">
             <MetricStudio
               cameraId={props.cameraId}
               cameraName={props.cameraName}
@@ -324,6 +354,7 @@ export function FocusContextPanel(props: Props) {
                     zones={zones}
                     lines={lines}
                     shown={canvasIds()}
+                    rowWindows={rowWindows}
                     onCreate={() => setEditor({ kind: "metric", mode: "create" })}
                     onOpen={(metric) => setDetailId(metric.id)}
                     onEdit={(metric) => setEditor({ kind: "metric", mode: "edit", metric })}
@@ -384,6 +415,7 @@ function MetricsTab({
   zones,
   lines,
   shown,
+  rowWindows,
   onCreate,
   onOpen,
   onEdit,
@@ -396,11 +428,12 @@ function MetricsTab({
   zones: { id: string; name: string }[];
   lines: { id: string; name: string }[];
   shown: string[];
+  rowWindows: Record<string, string>;
   onCreate: () => void;
   onOpen: (metric: MetricDefinition) => void;
   onEdit: (metric: MetricDefinition) => void;
   onToggleCanvas: (id: string) => void;
-  onWindow: (id: string, windowId: "15m" | "1h" | "24h") => void;
+  onWindow: (id: string, windowId: "15m" | "1h" | "24h" | "today") => void;
   onDelete: (id: string) => void;
 }) {
   return (
@@ -408,20 +441,32 @@ function MetricsTab({
       <button type="button" data-testid="metric-create" onClick={onCreate} className="w-full rounded-[8px] bg-[#58C5A6] px-3 py-2 text-[13px] font-medium text-[#0B0D0E]">
         הגדרת מדד חדש
       </button>
-      {metrics.length === 0 ? <p className="text-[13px] text-ink-faint">אין מדדים שמורים למצלמה הזו.</p> : null}
+      <p className="text-[12px] text-ink-faint">לחצו על מדד כדי לראות פירוט. חלון הזמן משנה רק את התצוגה.</p>
+      {metrics.length === 0 ? <p className="text-[13px] text-ink-faint">אין מדדים שמורים למצלמה הזו. התחילו בהגדרת מדד חדש.</p> : null}
       <ul className="space-y-3">
         {metrics.map((metric) => {
           const place = metric.zone_id ? zones.find((zone) => zone.id === metric.zone_id)?.name : metric.line_id ? lines.find((line) => line.id === metric.line_id)?.name : "כל הפריים";
           const direction =
-            metric.direction === "a_to_b" ? "כיוון א" : metric.direction === "b_to_a" ? "כיוון ב" : metric.direction === "any" ? "שני הכיוונים" : null;
+            metric.direction === "any"
+              ? "שני הכיוונים"
+              : metric.metric_type === "entries"
+                ? "כיוון כניסה"
+                : metric.metric_type === "exits"
+                  ? "כיוון יציאה"
+                  : metric.direction === "a_to_b"
+                    ? "כיוון א"
+                    : metric.direction === "b_to_a"
+                      ? "כיוון ב"
+                      : null;
           const reading = readings[metric.id];
           const missing = !reading || reading.value == null;
-          const windowId = String(metric.params?.window ?? reading?.window ?? "last_15m");
+          const windowId = rowWindows[metric.id] ?? String(metric.params?.window ?? reading?.window ?? "last_15m");
+          const selectValue = windowId === "last_1h" || windowId === "1h" ? "1h" : windowId === "last_24h" || windowId === "24h" ? "24h" : windowId === "today" ? "today" : "15m";
           const trend = reading?.series?.map((point) => point.value).filter((value): value is number => value != null) ?? [];
           return (
-            <li key={metric.id} data-testid="metric-row">
+            <li key={metric.id} className="rounded-[10px] bg-[#101213] px-3 py-3" data-testid="metric-row">
               <button type="button" className="w-full text-right" onClick={() => onOpen(metric)}>
-                <p className="text-[13px] text-ink-muted">{metric.name}</p>
+                <p className="text-[13px] text-ink">{metric.name}</p>
                 <p className={`mt-1 text-[32px] font-semibold tabular-nums leading-none ${missing ? "text-ink-faint" : "text-ink"}`} data-testid="metric-value">
                   {formatMetricValue(reading)}
                 </p>
@@ -431,17 +476,21 @@ function MetricsTab({
                   {trend.length > 1 ? " · מגמה" : ""}
                 </p>
               </button>
-              <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px]">
-                <select
-                  aria-label="חלון זמן"
-                  className="rounded-[6px] bg-[#1C2021] px-2 py-1 text-ink"
-                  defaultValue="15m"
-                  onChange={(event) => onWindow(metric.id, event.target.value as "15m" | "1h" | "24h")}
-                >
-                  <option value="15m">15 דק׳</option>
-                  <option value="1h">שעה</option>
-                  <option value="24h">24 שעות</option>
-                </select>
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-[12px]">
+                <label className="flex items-center gap-1 text-ink-faint">
+                  חלון
+                  <select
+                    aria-label="חלון זמן"
+                    className="rounded-[6px] bg-[#1C2021] px-2 py-1 text-ink"
+                    value={selectValue}
+                    onChange={(event) => onWindow(metric.id, event.target.value as "15m" | "1h" | "24h" | "today")}
+                  >
+                    <option value="15m">15 דק׳</option>
+                    <option value="1h">שעה</option>
+                    <option value="today">היום</option>
+                    <option value="24h">24 שעות</option>
+                  </select>
+                </label>
                 <button type="button" onClick={() => onToggleCanvas(metric.id)} className="text-ink-muted">
                   {shown.includes(metric.id) ? "הסתרה מהפריים" : "הצגה על הפריים"}
                 </button>

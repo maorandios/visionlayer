@@ -9,6 +9,8 @@ grid/stride decoding (demo_postprocess) before boxes are usable.
 from __future__ import annotations
 
 import logging
+import os
+import time
 from pathlib import Path
 
 import cv2
@@ -222,6 +224,7 @@ class YoloxOnnxDetector:
         self._provider_info = selection.to_dict()
         self._provider_info["model_path"] = str(self._model_path)
         self._provider_info["model_name"] = self._model_path.name
+        self.last_stage_ms = {"preprocess": 0.0, "gpu_infer": 0.0, "postprocess": 0.0}
         # Prefer model input HW when available
         shape = self._session.get_inputs()[0].shape
         if len(shape) == 4 and all(isinstance(x, int) for x in shape[2:]):
@@ -237,11 +240,14 @@ class YoloxOnnxDetector:
 
     def detect(self, image_bgr: np.ndarray) -> list[RawDetection]:
         assert self._session is not None
+        t0 = time.perf_counter()
         img, ratio = _preprocess(image_bgr, self._input_size)
+        t1 = time.perf_counter()
         input_name = self._session.get_inputs()[0].name
         outputs = self._session.run(None, {input_name: img})
+        t2 = time.perf_counter()
         predictions = demo_postprocess(outputs[0], self._input_size, p6=self._with_p6)
-        return _postprocess(
+        out = _postprocess(
             predictions,
             ratio=ratio,
             conf_threshold=self._conf,
@@ -251,6 +257,13 @@ class YoloxOnnxDetector:
             uniform_threshold=self._uniform_threshold,
             person_conf=self._person_conf,
         )
+        t3 = time.perf_counter()
+        self.last_stage_ms = {
+            "preprocess": round((t1 - t0) * 1000.0, 2),
+            "gpu_infer": round((t2 - t1) * 1000.0, 2),
+            "postprocess": round((t3 - t2) * 1000.0, 2),
+        }
+        return out
 
 
 class ScriptedDetector:
@@ -294,11 +307,15 @@ def _default_model_path() -> Path:
         order = resolve_model_order()
     except Exception:
         order = ("yolox_s.onnx", "yolox_m.onnx", "yolox_tiny.onnx", "yolox_nano.onnx")
-    for name in order:
-        candidate = models / name
-        if candidate.is_file():
-            return candidate
-    return models / "yolox_nano.onnx"
+    preferred = order[0] if order else "yolox_s.onnx"
+    preferred_path = models / preferred
+    if preferred_path.is_file():
+        return preferred_path
+    # A selected model must not silently fall through to a different ONNX file.
+    raise FileNotFoundError(
+        f"Selected detector model is missing: {preferred_path}. "
+        "Restore the file or update data/config/detector_runtime.json."
+    )
 
 
 def _preprocess(image_bgr: np.ndarray, input_size: tuple[int, int]) -> tuple[np.ndarray, float]:
@@ -410,7 +427,110 @@ def _postprocess(
             )
     # Vehicle twins (bus front as "car" + body as truck/bus) need looser
     # geometric gates than bike/moto; applied inside the collapser per group.
-    return _collapse_confused_classes(final, iou_thr=0.45, contain_thr=0.55)
+    return apply_class_collapse(final)
+
+
+def vehicle_merge_mode() -> str:
+    """legacy | nms_only | conservative. Default is conservative after Reliability 1.0."""
+    raw = (os.getenv("VISION_VEHICLE_MERGE") or "conservative").strip().lower()
+    if raw in {"legacy", "nms_only", "conservative"}:
+        return raw
+    return "conservative"
+
+
+def apply_class_collapse(dets: list[RawDetection]) -> list[RawDetection]:
+    mode = vehicle_merge_mode()
+    if mode == "nms_only":
+        kept = list(dets)
+    elif mode == "legacy":
+        kept = _collapse_confused_classes(dets, iou_thr=0.45, contain_thr=0.55)
+    else:
+        kept = _collapse_conservative(dets)
+    try:
+        from reliability_trace import record, trace_enabled
+
+        if trace_enabled():
+            kept_ids = {id(d) for d in kept}
+            for det in dets:
+                accepted = id(det) in kept_ids
+                record(
+                    "postprocess",
+                    class_name=det.class_name,
+                    confidence=round(float(det.confidence), 4),
+                    bbox=[round(float(x), 2) for x in det.bbox],
+                    accepted=accepted,
+                    rejection_reason=None if accepted else f"vehicle_merge:{mode}",
+                    merge_mode=mode,
+                )
+    except Exception:
+        pass
+    return kept
+
+
+def _collapse_conservative(dets: list[RawDetection]) -> list[RawDetection]:
+    """Keep distinct overlapping vehicles; suppress only strong duplicate evidence.
+
+    Bike/moto collapse keeps the previous gates. Vehicle pairs require high IoU,
+    or a smaller box that is mostly inside a substantially larger box.
+    Center-in-larger alone is not sufficient — a nearby car whose center falls
+    inside an expanded bus box must survive.
+    """
+    if len(dets) <= 1:
+        return dets
+    suppressed = [False] * len(dets)
+    groups = (
+        (frozenset({"bicycle", "motorcycle"}), False),
+        (_VEHICLE_CONFUSED, True),
+    )
+    for group, is_vehicle in groups:
+        idxs = [i for i, d in enumerate(dets) if d.class_name in group]
+        for a in idxs:
+            if suppressed[a]:
+                continue
+            for b in idxs:
+                if a == b or suppressed[b]:
+                    continue
+                if is_vehicle:
+                    overlap = _vehicle_duplicate_kind(dets[a].bbox, dets[b].bbox)
+                else:
+                    overlap = _overlap_kind(
+                        dets[a].bbox,
+                        dets[b].bbox,
+                        iou_thr=0.45,
+                        contain_thr=0.55,
+                        center_in_larger=False,
+                    )
+                if overlap is None:
+                    continue
+                if _prefer_detection(
+                    dets[a],
+                    dets[b],
+                    containment=(overlap in {"contain", "center"}),
+                    vehicle_pair=is_vehicle,
+                ):
+                    suppressed[b] = True
+                else:
+                    suppressed[a] = True
+                    break
+    return [d for i, d in enumerate(dets) if not suppressed[i]]
+
+
+def _vehicle_duplicate_kind(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+) -> str | None:
+    iou = _iou_xyxy(a, b)
+    if iou >= 0.45:
+        return "iou"
+    ioa = _ioa_smaller(a, b)
+    area_a, area_b = _bbox_area(a), _bbox_area(b)
+    larger = max(area_a, area_b)
+    size_gap = abs(area_a - area_b) / larger if larger > 0 else 0.0
+    # Nested headlight / partial twin: most of the smaller box sits inside a
+    # clearly larger body. A separate car beside a bus has low IoA.
+    if ioa >= 0.65 and size_gap >= 0.25:
+        return "contain"
+    return None
 
 
 def _collapse_confused_classes(

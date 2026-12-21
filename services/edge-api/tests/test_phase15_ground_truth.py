@@ -403,6 +403,45 @@ async def test_s05c_emit_exit_rules_opt_in_still_works(gt_factory) -> None:
 
 
 @pytest.mark.asyncio
+async def test_s05c_late_detected_sibling_still_enters(gt_factory) -> None:
+    """Two vehicles enter; the second is first confirmed already inside."""
+    cam = "cam_gt_s05c_late"
+    await _seed_zone_cam(
+        gt_factory,
+        cam_id=cam,
+        rules=[
+            {
+                "conditions": {
+                    "trigger": "zone_enter",
+                    "object_classes": ["car"],
+                    "camera_id": cam,
+                    "zone_id": "z_gt",
+                }
+            }
+        ],
+    )
+    dets = [
+        _det(camera_id=cam, track_id=1, t_sec=0.0, bbox=BBOX_OUT, object_class="car"),
+        _det(camera_id=cam, track_id=1, t_sec=1.2, bbox=BBOX_IN, object_class="car"),
+        _det(
+            camera_id=cam,
+            track_id=2,
+            t_sec=1.3,
+            bbox=[650, 600, 750, 700],
+            object_class="car",
+        ),
+    ]
+    ids = await _pipe(gt_factory).handle_batch(
+        dets, once_per_track=False, metrics_scope="video_lab", analysis_run_id="s05c_late", finalize=True
+    )
+    async with gt_factory() as session:
+        rows = (await session.execute(select(Event).where(Event.id.in_(ids)))).scalars().all()
+    assert len(rows) == 2
+    assert all(r.type == "zone_enter" for r in rows)
+    assert {r.track_id for r in rows} == {1, 2}
+
+
+@pytest.mark.asyncio
 async def test_s06_exit_and_reenter(gt_factory) -> None:
     """Expected: 2 zone_enter events for same track."""
     cam = "cam_gt_s06"
@@ -677,7 +716,8 @@ async def test_s14_temporary_missed_detections_keep_presence(gt_factory) -> None
 
 
 @pytest.mark.asyncio
-async def test_s15_track_id_change_treated_as_new_object(gt_factory) -> None:
+async def test_s15_nearby_track_id_change_keeps_one_session(gt_factory) -> None:
+    """Same nearby stay after an ID swap is one session, not a second entry."""
     cam = "cam_gt_s15"
     await _seed_zone_cam(
         gt_factory,
@@ -702,7 +742,7 @@ async def test_s15_track_id_change_treated_as_new_object(gt_factory) -> None:
     ids = await _pipe(gt_factory).handle_batch(
         dets, once_per_track=True, metrics_scope="video_lab", analysis_run_id="s15", finalize=True
     )
-    assert len(ids) == 2
+    assert len(ids) == 1
 
 
 @pytest.mark.asyncio

@@ -157,6 +157,7 @@ def analyze_video(
             raw,
             frame_size=(int(packet.width), int(packet.height)),
             timestamp=float(packet.timestamp_sec),
+            frame=packet.image_bgr,
         )
 
         frame_boxes: list[dict[str, Any]] = []
