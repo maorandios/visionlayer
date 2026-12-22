@@ -7,6 +7,7 @@ import { CommandPalette } from "@/components/experience/CommandPalette";
 import { t } from "@/i18n/he";
 import type { HealthLevel } from "@/lib/system-health";
 import type { AiRuntime } from "@/lib/use-ai-runtime";
+import { formatClockTime } from "@/lib/time";
 import { useAuth } from "@/providers/AuthProvider";
 
 type Props = {
@@ -20,12 +21,7 @@ type Props = {
 
 function formatClock(): string {
   try {
-    return new Intl.DateTimeFormat("he-IL", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-    }).format(new Date());
+    return formatClockTime(new Date().toISOString(), { seconds: true });
   } catch {
     return "";
   }

@@ -21,6 +21,7 @@ from app.adapters.db import get_db
 from app.adapters.models import Camera
 from app.core.config import get_settings
 from app.core.deps import CurrentUser, get_current_user
+from app.core.timestamps import to_utc_z
 from app.core.errors import AppError, NotFoundError, ValidationAppError
 from app.domain.live import vision_gateway as vg
 from app.domain.live.camera_config import (
@@ -160,7 +161,7 @@ async def get_live_status(
         "detection_fps_configured": effective_detection_fps(camera),
         "clips_supported": False,
         "clip_unavailable_reason": "live_source_no_recorder",
-        "checked_at": datetime.now(UTC).isoformat(),
+        "checked_at": to_utc_z(datetime.now(UTC)),
     }
     if worker is None:
         base.update(
@@ -173,6 +174,14 @@ async def get_live_status(
         )
         return base
     base.update(worker.diagnostics())
+    try:
+        from app.domain.evidence.buffer import buffer_registry
+
+        if buffer_registry().get(camera_id) is not None:
+            base["clips_supported"] = True
+            base["clip_unavailable_reason"] = None
+    except Exception:
+        pass
     return base
 
 

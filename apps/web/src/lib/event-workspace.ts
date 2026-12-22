@@ -6,6 +6,7 @@ import type {
   EventListParams,
   EventResolutionDisposition,
 } from "@/lib/types";
+import { instantMs } from "@/lib/time";
 
 export const DISPOSITIONS: Array<{
   value: EventResolutionDisposition;
@@ -78,12 +79,12 @@ export function eventMatchesFilters(event: EventItem, filters: EventListParams):
     if (fam !== filters.object_family) return false;
   }
   if (filters.created_from) {
-    if (new Date(event.created_at).getTime() < new Date(filters.created_from).getTime()) {
+    if (instantMs(event.created_at) < instantMs(filters.created_from)) {
       return false;
     }
   }
   if (filters.created_to) {
-    if (new Date(event.created_at).getTime() > new Date(filters.created_to).getTime()) {
+    if (instantMs(event.created_at) > instantMs(filters.created_to)) {
       return false;
     }
   }

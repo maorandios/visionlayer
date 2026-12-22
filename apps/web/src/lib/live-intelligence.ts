@@ -3,6 +3,7 @@
  * No incident workflow, no invented metrics.
  */
 
+import { instantMs } from "@/lib/time";
 import type { EventItem } from "@/lib/types";
 import {
   layoutCellCount,
@@ -73,7 +74,7 @@ export function mergeAlerts(prev: EventItem[], incoming: EventItem[], cap = ALER
   }
   return [...map.values()]
     .sort((a, b) => {
-      const delta = Date.parse(b.created_at) - Date.parse(a.created_at);
+      const delta = instantMs(b.created_at) - instantMs(a.created_at);
       if (delta !== 0) return delta;
       return a.id < b.id ? 1 : -1;
     })
@@ -103,7 +104,7 @@ function bestRecentAlert(alerts: AlertRef[], now: number): Map<string, AlertRef>
   const cutoff = now - SMART_RECENT_MS;
   const best = new Map<string, AlertRef>();
   for (const alert of alerts) {
-    const at = Date.parse(alert.created_at);
+    const at = instantMs(alert.created_at);
     if (!Number.isFinite(at) || at < cutoff) continue;
     const current = best.get(alert.camera_id);
     if (!current) {
@@ -111,7 +112,7 @@ function bestRecentAlert(alerts: AlertRef[], now: number): Map<string, AlertRef>
       continue;
     }
     const rankDelta = severityRank(alert.severity) - severityRank(current.severity);
-    if (rankDelta < 0 || (rankDelta === 0 && at > Date.parse(current.created_at))) {
+    if (rankDelta < 0 || (rankDelta === 0 && at > instantMs(current.created_at))) {
       best.set(alert.camera_id, alert);
     }
   }
@@ -162,7 +163,7 @@ export function selectWallCameras(opts: {
   const ranked = [...best.values()].sort((a, b) => {
     const rankDelta = severityRank(a.severity) - severityRank(b.severity);
     if (rankDelta !== 0) return rankDelta;
-    return Date.parse(b.created_at) - Date.parse(a.created_at);
+    return instantMs(b.created_at) - instantMs(a.created_at);
   });
   const reasons: Record<string, string> = {};
   const used = new Set(pins);

@@ -26,6 +26,7 @@ from app.adapters.models import (
     Zone,
 )
 from app.core.config import get_settings
+from app.core.timestamps import to_utc_z
 from app.core.errors import AppError, NotFoundError, ValidationAppError
 from app.domain.video_lab import analysis_lock, benchmark_store
 from app.domain.video_lab.benchmark import false_positive_stats, model_display_name, processing_fps
@@ -847,7 +848,7 @@ def asset_to_dict(asset: VideoLabAsset) -> dict[str, Any]:
         "codec": asset.codec,
         "frame_count": asset.frame_count,
         "has_preview": bool(asset.preview_frame_path),
-        "created_at": asset.created_at.isoformat() if asset.created_at else None,
+        "created_at": to_utc_z(asset.created_at) if asset.created_at else None,
     }
 
 
@@ -876,7 +877,7 @@ def job_to_dict(job: VideoLabJob) -> dict[str, Any]:
             "frames_done": 0,
             "frames_total": 0,
         },
-        "started_at": job.started_at.isoformat() if job.started_at else None,
-        "finished_at": job.finished_at.isoformat() if job.finished_at else None,
-        "created_at": job.created_at.isoformat() if job.created_at else None,
+        "started_at": to_utc_z(job.started_at) if job.started_at else None,
+        "finished_at": to_utc_z(job.finished_at) if job.finished_at else None,
+        "created_at": to_utc_z(job.created_at) if job.created_at else None,
     }

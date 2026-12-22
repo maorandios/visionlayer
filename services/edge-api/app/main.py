@@ -136,6 +136,18 @@ async def lifespan(app: FastAPI):
     except Exception:
         logging.getLogger(__name__).exception("semantic_interrupted_jobs_check_failed")
 
+    evidence_service = None
+    try:
+        from app.domain.evidence.service import EvidenceService, set_evidence_service
+
+        evidence_service = EvidenceService(session_factory)
+        set_evidence_service(evidence_service)
+        await evidence_service.start()
+        app.state.evidence_service = evidence_service
+    except Exception:
+        logging.getLogger(__name__).exception("evidence_service_start_failed")
+        evidence_service = None
+
     # Live RTSP cameras: restore enabled cameras (one worker per camera, never duplicated).
     live_manager = None
     if settings.is_feature_enabled("live_video"):
@@ -156,6 +168,17 @@ async def lifespan(app: FastAPI):
             await live_manager.shutdown()
         except Exception:
             logging.getLogger(__name__).exception("live_cameras_shutdown_failed")
+
+    if evidence_service is not None:
+        try:
+            await evidence_service.stop()
+            from app.domain.evidence.buffer import buffer_registry
+            from app.domain.evidence.service import set_evidence_service
+
+            buffer_registry().stop_all()
+            set_evidence_service(None)
+        except Exception:
+            logging.getLogger(__name__).exception("evidence_service_stop_failed")
 
     # Graceful shutdown — release Qdrant lock, embeddings, semantic trackers/jobs.
     try:

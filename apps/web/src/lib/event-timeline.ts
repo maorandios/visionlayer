@@ -13,6 +13,15 @@ import {
   Users,
 } from "lucide-react";
 import type { EventItem } from "@/lib/types";
+import {
+  addZonedDays,
+  formatClockTime,
+  instantMs,
+  parseInstant,
+  startOfZonedDay,
+  DISPLAY_TIME_ZONE,
+  zonedDayKey,
+} from "@/lib/time";
 
 export type EventDateGroup = {
   key: string;
@@ -20,35 +29,21 @@ export type EventDateGroup = {
   events: EventItem[];
 };
 
-function startOfLocalDay(d: Date): Date {
-  const x = new Date(d);
-  x.setHours(0, 0, 0, 0);
-  return x;
-}
-
-function dayKey(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-/** Sort newest first, then group by local calendar day. */
+/** Sort newest first, then group by the configured display calendar day. */
 export function groupEventsByDate(
   events: EventItem[],
   now: Date = new Date(),
 ): EventDateGroup[] {
-  const sorted = [...events].sort(
-    (a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime(),
-  );
+  const sorted = [...events].sort((a, b) => instantMs(b.started_at) - instantMs(a.started_at));
 
-  const today = startOfLocalDay(now);
-  const yesterday = new Date(today);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const todayKey = dayKey(today);
-  const yesterdayKey = dayKey(yesterday);
+  const today = startOfZonedDay(now);
+  const yesterday = addZonedDays(today, -1);
+  const todayKey = zonedDayKey(today);
+  const yesterdayKey = zonedDayKey(yesterday);
 
   const map = new Map<string, EventItem[]>();
   for (const ev of sorted) {
-    const d = new Date(ev.started_at);
-    const key = dayKey(d);
+    const key = zonedDayKey(parseInstant(ev.started_at));
     const list = map.get(key);
     if (list) list.push(ev);
     else map.set(key, [ev]);
@@ -60,10 +55,11 @@ export function groupEventsByDate(
     if (key === todayKey) label = "היום";
     else if (key === yesterdayKey) label = "אתמול";
     else {
-      const d = new Date(items[0]!.started_at);
+      const d = parseInstant(items[0]!.started_at);
       label = new Intl.DateTimeFormat("he-IL", {
         day: "numeric",
         month: "long",
+        timeZone: DISPLAY_TIME_ZONE,
       })
         .formatToParts(d)
         .filter((p) => p.type === "day" || p.type === "month" || p.type === "literal")
@@ -79,15 +75,7 @@ export function groupEventsByDate(
 
 /** Clock time only — date is in the section heading. */
 export function formatEventTime(iso: string): string {
-  try {
-    return new Intl.DateTimeFormat("he-IL", {
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }).format(new Date(iso));
-  } catch {
-    return iso;
-  }
+  return formatClockTime(iso);
 }
 
 export function eventTitle(event: EventItem, fallbackObject: string): string {

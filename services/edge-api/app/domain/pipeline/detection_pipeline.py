@@ -951,14 +951,19 @@ class DetectionPipeline:
                         continue
 
                     geom_pts = None
+                    geom_rev = None
                     if matching_spatial is not None and getattr(matching_spatial, "geometry_snapshot", None):
                         geom_pts = matching_spatial.geometry_snapshot
-                    elif match.zone_id:
+                    if match.zone_id:
                         zobj = next((z for z in enabled_zones if z.id == match.zone_id), None)
-                        geom_pts = list(zobj.points_json) if zobj is not None else None
+                        if geom_pts is None and zobj is not None:
+                            geom_pts = list(zobj.points_json)
+                        geom_rev = getattr(zobj, "revision", None) if zobj is not None else None
                     elif match.line_id:
                         lobj = next((ln for ln in enabled_lines if ln.id == match.line_id), None)
-                        geom_pts = list(lobj.points_json) if lobj is not None else None
+                        if geom_pts is None and lobj is not None:
+                            geom_pts = list(lobj.points_json)
+                        geom_rev = getattr(lobj, "revision", None) if lobj is not None else None
                     traj = None
                     conf_reason = None
                     if matching_spatial is not None:
@@ -977,6 +982,7 @@ class DetectionPipeline:
                         line_id=match.line_id,
                         line_name=line_names.get(match.line_id) if match.line_id else None,
                         geometry_points=geom_pts,
+                        geometry_revision=geom_rev,
                         direction=match.direction,
                         confirmation_reason=conf_reason,
                         trajectory=traj,

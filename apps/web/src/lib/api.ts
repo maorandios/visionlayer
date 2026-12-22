@@ -2,6 +2,7 @@ import type {
   Camera,
   EventActivityItem,
   EventCounts,
+  EventEvidence,
   EventItem,
   EventListEnvelope,
   EventListParams,
@@ -510,6 +511,16 @@ export const api = {
       // Browsers need an explicit video MIME for <video> blob URLs
       if (blob.type && blob.type.startsWith("video/")) return blob;
       return new Blob([blob], { type: "video/mp4" });
+    },
+    evidence(token: string, id: string) {
+      return request<EventEvidence>(`/api/v1/events/${id}/evidence`, {}, token);
+    },
+    async clipDownload(token: string, id: string) {
+      const res = await fetch(`${API_BASE}/api/v1/events/${id}/clip/download`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error("clip_download_unavailable");
+      return res.blob();
     },
   },
 

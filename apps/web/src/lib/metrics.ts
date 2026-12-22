@@ -2,6 +2,13 @@
  * Frontend helpers for the Metrics Engine (ranges, labels, formatting).
  */
 import type { MetricsTimeseries } from "@/lib/types";
+import {
+  addZonedDays,
+  DISPLAY_TIME_ZONE,
+  instantMs,
+  startOfZonedDay,
+  zonedParts,
+} from "@/lib/time";
 
 export type RangeKey = "today" | "7d" | "30d";
 
@@ -12,17 +19,15 @@ export const RANGE_OPTIONS: { id: RangeKey; label: string }[] = [
 ];
 
 export function startOfLocalDay(d: Date): Date {
-  const x = new Date(d);
-  x.setHours(0, 0, 0, 0);
-  return x;
+  return startOfZonedDay(d);
 }
 
-/** Inclusive-from / exclusive-to ISO range in the browser's local timezone. */
+/** Inclusive-from / exclusive-to ISO range on the Asia/Jerusalem calendar, including DST day length. */
 export function rangeFor(key: RangeKey, now: Date = new Date()): { from: string; to: string } {
-  const todayStart = startOfLocalDay(now);
-  const to = new Date(todayStart.getTime() + 24 * 3600 * 1000);
+  const todayStart = startOfZonedDay(now);
+  const to = addZonedDays(todayStart, 1);
   const days = key === "today" ? 1 : key === "7d" ? 7 : 30;
-  const from = new Date(todayStart.getTime() - (days - 1) * 24 * 3600 * 1000);
+  const from = addZonedDays(todayStart, -(days - 1));
   return { from: from.toISOString(), to: to.toISOString() };
 }
 
@@ -38,21 +43,27 @@ export function fillBuckets(
 ): { label: string; value: number }[] {
   const points = new Map<number, number>();
   for (const p of series?.points ?? []) {
-    points.set(new Date(p.bucket_start).getTime(), p.value);
+    points.set(instantMs(p.bucket_start), p.value);
   }
-  const todayStart = startOfLocalDay(now);
+  const todayStart = startOfZonedDay(now);
   if (key === "today") {
-    return Array.from({ length: 24 }, (_, h) => {
-      const start = new Date(todayStart);
-      start.setHours(h);
-      return { label: `${String(h).padStart(2, "0")}`, value: points.get(start.getTime()) ?? 0 };
-    });
+    const end = addZonedDays(todayStart, 1);
+    const slots: { label: string; value: number }[] = [];
+    for (let cursor = todayStart.getTime(); cursor < end.getTime(); cursor += 3600_000) {
+      const hour = zonedParts(new Date(cursor), DISPLAY_TIME_ZONE).hour;
+      slots.push({
+        label: `${String(hour).padStart(2, "0")}`,
+        value: points.get(cursor) ?? 0,
+      });
+    }
+    return slots;
   }
   const days = key === "7d" ? 7 : 30;
   return Array.from({ length: days }, (_, i) => {
-    const start = new Date(todayStart.getTime() - (days - 1 - i) * 24 * 3600 * 1000);
+    const start = addZonedDays(todayStart, -(days - 1 - i));
+    const parts = zonedParts(start);
     return {
-      label: `${start.getDate()}/${start.getMonth() + 1}`,
+      label: `${parts.day}/${parts.month}`,
       value: points.get(start.getTime()) ?? 0,
     };
   });

@@ -1,7 +1,7 @@
 "use client";
 
-import { Play } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Maximize2, Pause, Play } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { EventThumbnail } from "@/components/events/EventThumbnail";
 import { LoadingBlock } from "@/components/ui/StateBlock";
 import { t } from "@/i18n/he";
@@ -22,10 +22,12 @@ import {
   scenarioIdHe,
   severityHe,
 } from "@/lib/format";
+import { evidencePlayable, evidenceStatusMessage } from "@/lib/evidence-status";
 import { feedSeverityLabel } from "@/lib/live-intelligence";
-import type { EventItem } from "@/lib/types";
+import type { EventEvidence, EventItem } from "@/lib/types";
 import { useAuth } from "@/providers/AuthProvider";
 import { useCatalog } from "@/providers/CatalogProvider";
+import { useEvents } from "@/providers/EventsProvider";
 
 type Props = {
   eventId: string;
@@ -44,35 +46,61 @@ function Row({ label, value }: { label: string; value: string }) {
 
 /** Evidence only — no claim, assign, resolve, or operator notes. */
 export function AlertEvidencePanel({ eventId, onBack, onOpenLive }: Props) {
-  const { token } = useAuth();
+  const { token, user } = useAuth();
   const { cameraName, zoneName, lineName, ruleName, ruleNames } = useCatalog();
+  const { subscribeRealtime } = useEvents();
   const [event, setEvent] = useState<EventItem | null>(null);
+  const [evidence, setEvidence] = useState<EventEvidence | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [snapshotUrl, setSnapshotUrl] = useState<string | null>(null);
   const [clipUrl, setClipUrl] = useState<string | null>(null);
   const [clipError, setClipError] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
+  const [paused, setPaused] = useState(true);
+  const [current, setCurrent] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [speed, setSpeed] = useState(1);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!token) return;
     let cancelled = false;
     setEvent(null);
+    setEvidence(null);
     setError(null);
     setPlaying(false);
     setClipUrl(null);
     setClipError(null);
-    (async () => {
+    const load = async () => {
       try {
         const row = await api.events.get(token, eventId);
         if (!cancelled) setEvent(row);
+        try {
+          const meta = await api.events.evidence(token, eventId);
+          if (!cancelled) setEvidence(meta);
+        } catch {
+          if (!cancelled) setEvidence(null);
+        }
       } catch {
         if (!cancelled) setError(t("errorLoad"));
       }
-    })();
+    };
+    void load();
+    const timer = window.setInterval(() => {
+      void load();
+    }, 2000);
+    const unsub = subscribeRealtime((msg) => {
+      if ((msg.type === "event.updated" || msg.type === "event.created") && msg.event?.id === eventId) {
+        void load();
+      }
+    });
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
+      unsub();
     };
-  }, [token, eventId]);
+  }, [token, eventId, subscribeRealtime]);
 
   useEffect(() => {
     if (!token || !event?.has_snapshot) {
@@ -94,7 +122,19 @@ export function AlertEvidencePanel({ eventId, onBack, onOpenLive }: Props) {
       cancelled = true;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [token, event]);
+  }, [token, event?.id, event?.has_snapshot]);
+
+  useEffect(() => {
+    return () => {
+      if (clipUrl) URL.revokeObjectURL(clipUrl);
+    };
+  }, [clipUrl]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.playbackRate = speed;
+  }, [speed, clipUrl, playing]);
 
   if (!event && !error) return <LoadingBlock />;
   if (error || !event) {
@@ -133,10 +173,15 @@ export function AlertEvidencePanel({ eventId, onBack, onOpenLive }: Props) {
       payloadString(payload, "confirmation_reason"),
     confirmReasonHe,
   );
-  const duration = payloadNumber(payload, "duration_seconds");
+  const durationSec = payloadNumber(payload, "duration_seconds");
+  const clipReady = evidencePlayable(evidence, event);
+  const note = evidenceStatusMessage(evidence, event);
+  const marker = evidence?.event_marker_sec ?? null;
+  const canDownload = Boolean(user && ["admin", "supervisor", "operator"].includes(user.role) && clipReady);
 
   const loadClip = async () => {
-    if (!token || clipUrl) {
+    if (!token) return;
+    if (clipUrl) {
       setPlaying(true);
       return;
     }
@@ -144,9 +189,28 @@ export function AlertEvidencePanel({ eventId, onBack, onOpenLive }: Props) {
       const blob = await api.events.clipBlob(token, event.id);
       setClipUrl(URL.createObjectURL(blob));
       setPlaying(true);
+      setClipError(null);
     } catch {
-      setClipError(t("liNoClip"));
+      setClipError(evidenceStatusMessage(evidence, event) ?? t("liEvidenceFailed"));
     }
+  };
+
+  const togglePlay = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) void video.play();
+    else video.pause();
+  };
+
+  const downloadClip = async () => {
+    if (!token || !canDownload) return;
+    const blob = await api.events.clipDownload(token, event.id);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${event.id}.mp4`;
+    link.click();
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -166,16 +230,20 @@ export function AlertEvidencePanel({ eventId, onBack, onOpenLive }: Props) {
       </div>
       <div className="space-y-2 p-2">
         <h2 className="text-[15px] font-semibold text-ink">{title}</h2>
-        <p className="text-[12px] text-ink-faint">{t("liSnapshotNotLive")}</p>
-        <div className="relative bg-black" dir="ltr">
+        <p className="text-[12px] text-ink-faint">{playing ? t("liEvidenceHistorical") : t("liSnapshotNotLive")}</p>
+        <div ref={stageRef} className="relative bg-black" dir="ltr">
           {playing && clipUrl ? (
             <video
+              ref={videoRef}
               src={clipUrl}
-              controls
               autoPlay
               playsInline
               className="max-h-64 w-full object-contain"
               data-testid="alert-clip"
+              onPlay={() => setPaused(false)}
+              onPause={() => setPaused(true)}
+              onTimeUpdate={(ev) => setCurrent(ev.currentTarget.currentTime)}
+              onLoadedMetadata={(ev) => setDuration(ev.currentTarget.duration || 0)}
             />
           ) : snapshotUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
@@ -188,7 +256,7 @@ export function AlertEvidencePanel({ eventId, onBack, onOpenLive }: Props) {
               className="flex h-40 w-full items-center justify-center bg-black"
             />
           )}
-          {event.has_clip && !playing ? (
+          {clipReady && !playing ? (
             <button
               type="button"
               data-testid="alert-play-clip"
@@ -200,7 +268,77 @@ export function AlertEvidencePanel({ eventId, onBack, onOpenLive }: Props) {
             </button>
           ) : null}
         </div>
-        {!event.has_clip ? <p className="text-[12px] text-ink-muted">{t("liNoClip")}</p> : null}
+        {playing && clipUrl ? (
+          <div className="space-y-1.5 border border-border bg-surface px-2 py-2" dir="ltr" data-testid="alert-clip-controls">
+            <div className="relative h-2">
+              <input
+                type="range"
+                min={0}
+                max={duration || 0}
+                step={0.05}
+                value={Math.min(current, duration || 0)}
+                aria-label="seek"
+                data-testid="alert-clip-seek"
+                className="w-full"
+                onChange={(ev) => {
+                  const next = Number(ev.target.value);
+                  if (videoRef.current) videoRef.current.currentTime = next;
+                  setCurrent(next);
+                }}
+              />
+              {marker != null && duration > 0 ? (
+                <span
+                  data-testid="alert-event-marker"
+                  title={t("liEvidenceMarker")}
+                  className="pointer-events-none absolute top-0 h-2 w-0.5 bg-warning"
+                  style={{ left: `${Math.min(100, Math.max(0, (marker / duration) * 100))}%` }}
+                />
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink">
+              <button type="button" data-testid="alert-clip-play" onClick={togglePlay} className="rounded-sm border border-border px-2 py-1">
+                {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+              </button>
+              <label className="flex items-center gap-1">
+                {t("liPlaybackSpeed")}
+                <select
+                  data-testid="alert-clip-speed"
+                  value={speed}
+                  onChange={(ev) => setSpeed(Number(ev.target.value))}
+                  className="border border-border bg-canvas px-1 py-0.5"
+                >
+                  <option value={0.5}>0.5x</option>
+                  <option value={1}>1x</option>
+                  <option value={1.5}>1.5x</option>
+                  <option value={2}>2x</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                data-testid="alert-clip-fullscreen"
+                onClick={() => void stageRef.current?.requestFullscreen?.()}
+                className="rounded-sm border border-border px-2 py-1"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+              </button>
+              {canDownload ? (
+                <button type="button" data-testid="alert-clip-download" onClick={() => void downloadClip()} className="rounded-sm border border-border px-2 py-1">
+                  {t("liDownloadClip")}
+                </button>
+              ) : null}
+              {marker != null ? (
+                <span className="text-ink-faint" dir="rtl">
+                  {t("liEvidenceMarker")}: {marker.toFixed(1)}s
+                </span>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+        {note ? (
+          <p className="text-[12px] text-warning" data-testid="alert-evidence-status">
+            {note}
+          </p>
+        ) : null}
         {clipError ? <p className="text-[12px] text-warning">{clipError}</p> : null}
         <dl className="space-y-1.5 border border-border bg-surface px-2.5 py-2">
           <Row label={t("eventCamera")} value={cameraName(event.camera_id)} />
@@ -210,7 +348,7 @@ export function AlertEvidencePanel({ eventId, onBack, onOpenLive }: Props) {
           {ruleLabel && ruleLabel !== "—" ? <Row label={t("historicalRuleName")} value={ruleLabel} /> : null}
           {geometry && geometry !== "—" ? <Row label={t("eventGeometry")} value={geometry} /> : null}
           {dirLabel ? <Row label={t("eventDirection")} value={dirLabel} /> : null}
-          {duration != null ? <Row label={t("duration")} value={formatDurationHe(duration)} /> : null}
+          {durationSec != null ? <Row label={t("duration")} value={formatDurationHe(durationSec)} /> : null}
           <Row label={t("severity")} value={severityHe(event.severity) || feedSeverityLabel(event.severity)} />
           {confirmation ? <Row label={t("eventConfirmationReason")} value={confirmation} /> : null}
           {event.message_he ? <Row label={t("eventExplanation")} value={event.message_he} /> : null}

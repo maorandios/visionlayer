@@ -4,6 +4,7 @@
  */
 import type { MetricsSummary, MetricsTimeseries } from "@/lib/types";
 import { formatCount, formatSeconds } from "@/lib/metrics";
+import { formatClockTime } from "@/lib/time";
 
 export type ActivityGroupId = "now" | "today" | "behavior";
 
@@ -224,7 +225,7 @@ export function buildActivityWidgets(opts: {
           group: "behavior",
           label,
           value: formatCount(peak),
-          context: occ?.peak_at ? new Date(occ.peak_at).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" }) : rangeLabel,
+          context: occ?.peak_at ? formatClockTime(occ.peak_at) : rangeLabel,
           variant: "peak",
           zoneId: occ?.zone_id ?? pref.zoneId,
         });

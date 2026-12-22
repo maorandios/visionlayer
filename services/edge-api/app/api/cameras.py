@@ -17,6 +17,7 @@ from app.adapters.models import AuditLog, Camera, Line, MetricDefinition, Rule, 
 from app.api.schemas import CameraCreate, CameraResponse, CameraUpdate
 from app.api.video_lab import start_analysis_for_asset
 from app.core.config import get_settings
+from app.core.timestamps import to_utc_z
 from app.api.live import apply_live_state, require_live_enabled
 from app.core.deps import CurrentUser, get_current_user
 from app.domain.live import camera_config as live_config
@@ -402,7 +403,7 @@ async def get_camera_ai_test_status(
     if latest_run is not None:
         latest_successful = {
             "id": latest_run.id,
-            "analyzed_at": latest_run.analyzed_at.isoformat() if latest_run.analyzed_at else None,
+            "analyzed_at": to_utc_z(latest_run.analyzed_at) if latest_run.analyzed_at else None,
             "events_total": latest_run.events_total,
             "analysis_time_seconds": latest_run.analysis_time_seconds,
             "video_duration_sec": latest_run.video_duration_sec,

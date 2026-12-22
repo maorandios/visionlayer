@@ -15,6 +15,7 @@ from app.adapters.models import (
     VideoLabJob,
 )
 from app.core.errors import NotFoundError, ValidationAppError
+from app.core.timestamps import to_utc_z
 from app.domain.video_lab.benchmark import (
     VALID_REVIEW_STATUSES,
     events_breakdown,
@@ -72,8 +73,8 @@ def run_to_dict(
         "asset_id": run.asset_id,
         "camera_id": run.camera_id,
         "status": run.status,
-        "analyzed_at": run.analyzed_at.isoformat() if run.analyzed_at else None,
-        "created_at": run.created_at.isoformat() if run.created_at else None,
+        "analyzed_at": to_utc_z(run.analyzed_at) if run.analyzed_at else None,
+        "created_at": to_utc_z(run.created_at) if run.created_at else None,
         "config": {
             "detector_model": run.detector_model,
             "detector_model_display": model_display_name(
@@ -115,7 +116,7 @@ def run_history_item(run: VideoAnalysisRun) -> dict[str, Any]:
     return {
         "id": run.id,
         "job_id": run.job_id,
-        "analyzed_at": run.analyzed_at.isoformat() if run.analyzed_at else None,
+        "analyzed_at": to_utc_z(run.analyzed_at) if run.analyzed_at else None,
         "detector_model": run.detector_model,
         "detector_model_display": model_display_name(
             run.detector_model if ".onnx" in str(run.detector_model) else None,

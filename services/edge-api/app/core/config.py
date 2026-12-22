@@ -89,6 +89,8 @@ class Settings(BaseSettings):
 
     # Local timezone used for metric hour/day bucket boundaries.
     metrics_timezone: str = Field(default="Asia/Jerusalem", alias="VL_METRICS_TIMEZONE")
+    # Operator display timezone. Absolute timestamps remain UTC.
+    display_timezone: str = Field(default="Asia/Jerusalem", alias="VL_DISPLAY_TIMEZONE")
     # Destructive retention stays off unless explicitly enabled. Validation must not delete operational rows.
     metrics_retention_enabled: bool = Field(default=False, alias="VL_METRICS_RETENTION_ENABLED")
     metrics_minute_retention_days: int = Field(default=7, alias="VL_METRICS_MINUTE_RETENTION_DAYS")
@@ -101,6 +103,21 @@ class Settings(BaseSettings):
         default=None,
         alias="VL_EVENT_MEDIA_RETENTION_DAYS",
     )
+
+    # Event Evidence 1.0. Destructive clip retention stays off unless explicitly enabled.
+    evidence_buffer_dir: str = Field(default="./data/evidence-buffer", alias="VL_EVIDENCE_BUFFER_DIR")
+    evidence_pre_sec: float = Field(default=10.0, alias="VL_EVIDENCE_PRE_SEC")
+    evidence_post_sec: float = Field(default=15.0, alias="VL_EVIDENCE_POST_SEC")
+    evidence_buffer_sec: float = Field(default=30.0, alias="VL_EVIDENCE_BUFFER_SEC")
+    evidence_segment_sec: float = Field(default=2.0, alias="VL_EVIDENCE_SEGMENT_SEC")
+    evidence_recording_enabled: bool = Field(default=True, alias="VL_EVIDENCE_RECORDING_ENABLED")
+    evidence_allow_public_live: bool = Field(default=False, alias="VL_EVIDENCE_ALLOW_PUBLIC_LIVE")
+    evidence_retention_days: int = Field(default=30, alias="VL_EVIDENCE_RETENTION_DAYS")
+    evidence_retention_enabled: bool = Field(default=False, alias="VL_EVIDENCE_RETENTION_ENABLED")
+    evidence_max_storage_bytes: int = Field(default=8 * 1024 * 1024 * 1024, alias="VL_EVIDENCE_MAX_STORAGE_BYTES")
+    evidence_min_free_bytes: int = Field(default=2 * 1024 * 1024 * 1024, alias="VL_EVIDENCE_MIN_FREE_BYTES")
+    evidence_worker_concurrency: int = Field(default=2, alias="VL_EVIDENCE_WORKER_CONCURRENCY")
+    evidence_queue_max: int = Field(default=32, alias="VL_EVIDENCE_QUEUE_MAX")
 
     # Semantic search (optional). Mock embeddings used automatically when VL_ENV=test.
     semantic_data_dir: str = Field(default="./data/semantic", alias="VL_SEMANTIC_DATA_DIR")

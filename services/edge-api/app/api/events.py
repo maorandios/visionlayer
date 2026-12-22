@@ -33,7 +33,16 @@ from app.api.schemas import (
 from app.core.deps import CurrentUser, get_current_user
 from app.core.errors import AppError, NotFoundError
 from app.domain.events.lifecycle import EventLifecycleService, normalize_list_state
-from app.domain.media.paths import clip_file, resolve_stored_media, snapshot_file
+from app.adapters.models import EventEvidence
+from app.domain.evidence.service import evidence_to_dict
+from app.domain.evidence.storage import cleanup_expired_clips, storage_diagnostics
+from app.domain.media.paths import (
+    clip_file,
+    original_snapshot_file,
+    resolve_stored_media,
+    snapshot_file,
+    stored_media_escapes_root,
+)
 
 router = APIRouter(prefix="/api/v1/events", tags=["events"])
 
@@ -43,14 +52,31 @@ def _to_response(event: Event) -> EventResponse:
 
 
 def _encode_cursor(created_at: datetime, event_id: str) -> str:
-    raw = json.dumps({"c": created_at.astimezone(UTC).isoformat(), "i": event_id})
+    from app.core.timestamps import assume_utc
+
+    stamped = assume_utc(created_at)
+    raw = json.dumps({"c": stamped.isoformat() if stamped else "", "i": event_id})
     return base64.urlsafe_b64encode(raw.encode()).decode()
+
+
+def _utc_julianday(value: datetime):
+    """Compare SQLite timestamps as UTC instants across stored text formats."""
+    from app.core.timestamps import assume_utc
+
+    stamped = assume_utc(value)
+    assert stamped is not None
+    naive = stamped.replace(tzinfo=None)
+    return func.julianday(naive.strftime("%Y-%m-%d %H:%M:%S.%f"))
 
 
 def _decode_cursor(cursor: str) -> tuple[datetime, str]:
     try:
         raw = json.loads(base64.urlsafe_b64decode(cursor.encode()).decode())
-        return datetime.fromisoformat(str(raw["c"])), str(raw["i"])
+        from app.core.timestamps import assume_utc
+
+        parsed = assume_utc(datetime.fromisoformat(str(raw["c"]).replace("Z", "+00:00")))
+        # SQLite stores UTC clock fields without an offset. Compare naive UTC.
+        return parsed.replace(tzinfo=None), str(raw["i"])
     except Exception as exc:
         raise AppError("cursor לא תקין", code="invalid_cursor", status_code=400) from exc
 
@@ -86,9 +112,9 @@ def _apply_filters(
     if disposition:
         stmt = stmt.where(Event.resolution_disposition == disposition)
     if created_from:
-        stmt = stmt.where(Event.created_at >= created_from)
+        stmt = stmt.where(func.julianday(Event.created_at) >= _utc_julianday(created_from))
     if created_to:
-        stmt = stmt.where(Event.created_at <= created_to)
+        stmt = stmt.where(func.julianday(Event.created_at) <= _utc_julianday(created_to))
     if exclude_lab:
         stmt = stmt.where(Event.source_analysis_run_id.is_(None))
     # JSON filters (SQLite json_extract); best-effort for scenario / family.
@@ -150,24 +176,17 @@ async def list_events(
             (Event.severity == "info", 2),
             else_=3,
         )
-        stmt = stmt.order_by(sev_rank.asc(), Event.created_at.desc(), Event.id.desc())
+        stmt = stmt.order_by(sev_rank.asc(), func.julianday(Event.created_at).desc(), Event.id.desc())
     else:
         # Deterministic newest-first with id tie-breaker.
-        stmt = stmt.order_by(Event.created_at.desc(), Event.id.desc())
+        stmt = stmt.order_by(func.julianday(Event.created_at).desc(), Event.id.desc())
     if cursor:
-        if severity_priority:
-            # Cursor paging for severity mode uses created_at/id only (stable enough for ops).
-            c_at, c_id = _decode_cursor(cursor)
-            stmt = stmt.where(
-                (Event.created_at < c_at)
-                | ((Event.created_at == c_at) & (Event.id < c_id))
-            )
-        else:
-            c_at, c_id = _decode_cursor(cursor)
-            stmt = stmt.where(
-                (Event.created_at < c_at)
-                | ((Event.created_at == c_at) & (Event.id < c_id))
-            )
+        c_at, c_id = _decode_cursor(cursor)
+        cursor_jd = _utc_julianday(c_at)
+        stmt = stmt.where(
+            (func.julianday(Event.created_at) < cursor_jd)
+            | ((func.julianday(Event.created_at) == cursor_jd) & (Event.id < c_id))
+        )
     stmt = stmt.limit(limit + 1)
     rows = list((await db.execute(stmt)).scalars().all())
     has_more = len(rows) > limit
@@ -239,15 +258,16 @@ async def reconcile_events(
     _user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> EventReconcileResponse:
-    stmt = select(Event).order_by(Event.created_at.desc(), Event.id.desc()).limit(body.limit)
+    stmt = select(Event).order_by(func.julianday(Event.created_at).desc(), Event.id.desc()).limit(body.limit)
     if body.since_created_at is not None:
+        since_jd = _utc_julianday(body.since_created_at)
         if body.since_id:
             stmt = stmt.where(
-                (Event.created_at > body.since_created_at)
-                | ((Event.created_at == body.since_created_at) & (Event.id > body.since_id))
+                (func.julianday(Event.created_at) > since_jd)
+                | ((func.julianday(Event.created_at) == since_jd) & (Event.id > body.since_id))
             )
         else:
-            stmt = stmt.where(Event.created_at > body.since_created_at)
+            stmt = stmt.where(func.julianday(Event.created_at) > since_jd)
     rows = list((await db.execute(stmt)).scalars().all())
     events = [_to_response(e) for e in rows]
     stale: list[str] = []
@@ -266,6 +286,24 @@ async def reconcile_events(
         stale_ids=stale,
         server_time=datetime.now(UTC),
     )
+
+
+@router.get("/storage/diagnostics")
+async def event_storage_diagnostics(
+    _user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    return await storage_diagnostics(db)
+
+
+@router.post("/storage/cleanup")
+async def event_storage_cleanup(
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    if user.role != "admin":
+        raise AppError("אין הרשאה", code="forbidden", status_code=403)
+    return await cleanup_expired_clips(db)
 
 
 @router.get("/{event_id}", response_model=EventResponse)
@@ -388,16 +426,52 @@ async def reopen_event(
     return EventResponse(**payload)
 
 
-@router.get("/{event_id}/snapshot")
-async def get_event_snapshot(
+@router.get("/{event_id}/evidence")
+async def get_event_evidence(
     event_id: str,
     _user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+) -> dict:
+    event = await db.get(Event, event_id)
+    if event is None:
+        raise NotFoundError("אירוע לא נמצא")
+    row = await db.get(EventEvidence, event_id)
+    if row is None:
+        from app.core.timestamps import to_utc_z
+        from app.domain.evidence.availability import legacy_reason_code
+
+        reason = None if event.clip_path else legacy_reason_code(event)
+        return {
+            "event_id": event.id,
+            "camera_id": event.camera_id,
+            "status": "ready" if event.clip_path else "unavailable",
+            "clip_available": bool(event.clip_path),
+            "legacy": True,
+            "failure_reason": reason,
+            "reason_code": reason,
+            "event_at": to_utc_z(event.started_at),
+            "context": dict(event.context_json or {}),
+        }
+    return evidence_to_dict(row)
+
+
+@router.get("/{event_id}/snapshot")
+async def get_event_snapshot(
+    event_id: str,
+    original: int = Query(default=0, ge=0, le=1),
+    _user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> FileResponse:
+    if original:
+        path = original_snapshot_file(event_id)
+        if path.is_file():
+            return FileResponse(path, media_type="image/jpeg", filename="snapshot_original.jpg")
     event = await db.get(Event, event_id)
     if event is None:
         raise NotFoundError("אירוע לא נמצא")
     stored = event.snapshot_path or event.thumbnail_path
+    if stored_media_escapes_root(stored):
+        raise AppError("תמונת האירוע אינה זמינה", code="event_media_unavailable", status_code=404)
     path = resolve_stored_media(stored) if stored else snapshot_file(event_id)
     if path is None or not path.is_file():
         path = snapshot_file(event_id)
@@ -420,6 +494,8 @@ async def get_event_clip(
     if event is None:
         raise NotFoundError("אירוע לא נמצא")
     stored = event.clip_path
+    if stored_media_escapes_root(stored):
+        raise AppError("קליפ האירוע אינו זמין", code="event_media_unavailable", status_code=404)
     path = resolve_stored_media(stored) if stored else clip_file(event_id)
     if path is None or not path.is_file():
         path = clip_file(event_id)
@@ -430,6 +506,17 @@ async def get_event_clip(
             status_code=404,
         )
     return FileResponse(path, media_type="video/mp4", filename="clip.mp4")
+
+
+@router.get("/{event_id}/clip/download")
+async def download_event_clip(
+    event_id: str,
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> FileResponse:
+    if user.role not in {"admin", "supervisor", "operator"}:
+        raise AppError("אין הרשאה להורדת הקליפ", code="forbidden", status_code=403)
+    return await get_event_clip(event_id, user, db)
 
 
 @router.patch("/{event_id}/acknowledge", response_model=EventAckResponse)

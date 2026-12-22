@@ -1,3 +1,5 @@
+import { isSameZonedDay } from "@/lib/time";
+
 const OBJECT_HE: Record<string, string> = {
   person: "אדם",
   car: "רכב",
@@ -37,25 +39,10 @@ export function stateHe(value: string | null | undefined): string {
   return STATE_HE[value] ?? value;
 }
 
-export function formatDateTime(iso: string): string {
-  try {
-    return new Intl.DateTimeFormat("he-IL", {
-      dateStyle: "short",
-      timeStyle: "short",
-    }).format(new Date(iso));
-  } catch {
-    return iso;
-  }
-}
+export { formatDateTime } from "@/lib/time";
 
 export function isToday(iso: string): boolean {
-  const d = new Date(iso);
-  const now = new Date();
-  return (
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate()
-  );
+  return isSameZonedDay(iso);
 }
 
 export function cameraStatusHe(status: string): string {

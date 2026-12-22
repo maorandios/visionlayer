@@ -201,6 +201,26 @@ export type EventItem = {
   context?: Record<string, unknown>;
 };
 
+export type EventEvidence = {
+  event_id: string;
+  camera_id: string;
+  status: string;
+  clip_available?: boolean;
+  requested_pre_sec?: number;
+  requested_post_sec?: number;
+  available_pre_sec?: number | null;
+  available_post_sec?: number | null;
+  clip_start_at?: string | null;
+  clip_end_at?: string | null;
+  event_at?: string | null;
+  event_marker_sec?: number | null;
+  duration_sec?: number | null;
+  failure_reason?: string | null;
+  reason_code?: string | null;
+  context?: Record<string, unknown>;
+  legacy?: boolean;
+};
+
 export type EventListEnvelope = {
   items: EventItem[];
   next_cursor: string | null;

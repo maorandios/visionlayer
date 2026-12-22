@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/Button";
 import { useWizard } from "@/components/rules/wizard/wizard-context";
 import { api } from "@/lib/api";
 import { findFullFrameZone, FULL_FRAME_POINTS, FULL_FRAME_ZONE_NAME, wizardToRule } from "@/lib/rule-wizard/convert";
+import { formatClockTime } from "@/lib/time";
 import { useAuth } from "@/providers/AuthProvider";
 
 type MatchRow = {
@@ -181,7 +182,7 @@ export function RuleTestPanel({
 
       {expiresAt ? (
         <p className="text-xs text-ink-muted">
-          מסתיימת אוטומטית ב־{new Date(expiresAt).toLocaleTimeString("he-IL")}
+          מסתיימת אוטומטית ב־{formatClockTime(expiresAt)}
         </p>
       ) : null}
 
@@ -197,7 +198,7 @@ export function RuleTestPanel({
             <li key={`${m.timestamp}-${m.track_id}-${i}`} className="rounded-md border border-border px-2 py-1.5">
               <span className="font-medium text-ink">{m.message_he || m.spatial_event || "התאמה"}</span>
               <span className="mt-0.5 block text-xs text-ink-muted">
-                {[m.object_class, m.track_id != null ? `מסלול ${m.track_id}` : null, m.timestamp ? new Date(m.timestamp).toLocaleTimeString("he-IL") : null]
+                {[m.object_class, m.track_id != null ? `מסלול ${m.track_id}` : null, m.timestamp ? formatClockTime(m.timestamp, { seconds: true }) : null]
                   .filter(Boolean)
                   .join(" · ")}
               </span>

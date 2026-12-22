@@ -2,6 +2,7 @@
  * Map persisted MetricDefinitions + Metrics Engine summaries into Activity widgets.
  */
 import { formatCount, formatSeconds } from "@/lib/metrics";
+import { formatClockTime } from "@/lib/time";
 import type { MetricDefinition } from "@/lib/metric-wizard/types";
 import type { MetricsSummary, MetricsTimeseries } from "@/lib/types";
 import { metricTypeConfig, type MetricDefType } from "@/lib/vision-capabilities";
@@ -103,7 +104,7 @@ export function valueFromSummary(def: MetricDefinition, summary: MetricsSummary 
         : summary.occupancy[0];
       const peak = occ?.peak ?? summary.peak_occupancy ?? 0;
       const when = occ?.peak_at
-        ? new Date(occ.peak_at).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" })
+        ? formatClockTime(occ.peak_at)
         : undefined;
       return { value: formatCount(peak), context: when };
     }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import (
@@ -11,13 +12,25 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
-from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.orm import DeclarativeBase, Mapper, attributes
 
 from app.core.config import get_settings
 
 
 class Base(DeclarativeBase):
     """Declarative base for all Edge ORM models."""
+
+
+@event.listens_for(Base, "load", propagate=True)
+def _attach_utc_on_load(target: object, _context: object) -> None:
+    """SQLite returns naive datetimes. Historical writers stored UTC clock fields."""
+    mapper: Mapper[object] = attributes.instance_state(target).mapper
+    for attr in mapper.column_attrs:
+        value = getattr(target, attr.key, None)
+        if isinstance(value, datetime):
+            aware = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+            if aware is not value:
+                attributes.set_committed_value(target, attr.key, aware)
 
 
 _engine: AsyncEngine | None = None

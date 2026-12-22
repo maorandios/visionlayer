@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { t } from "@/i18n/he";
 import { levelLabelHe, type HealthLevel } from "@/lib/system-health";
+import { formatNow } from "@/lib/time";
 import { useAuth } from "@/providers/AuthProvider";
 
 type Props = {
@@ -17,18 +18,9 @@ type Props = {
 
 function formatNowHe(): string {
   try {
-    return new Intl.DateTimeFormat("he-IL", {
-      weekday: "short",
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-    }).format(new Date());
+    return formatNow();
   } catch {
-    return new Date().toLocaleString("he-IL");
+    return "";
   }
 }
 

@@ -97,6 +97,40 @@ def upgrade_analytics_schema(conn: Connection) -> None:
                 },
             )
 
+    if "event_evidence" not in tables:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS event_evidence (
+                    event_id VARCHAR(64) PRIMARY KEY,
+                    camera_id VARCHAR(64) NOT NULL,
+                    status VARCHAR(32) NOT NULL DEFAULT 'pending',
+                    clip_path VARCHAR(500),
+                    snapshot_path VARCHAR(500),
+                    original_snapshot_path VARCHAR(500),
+                    requested_pre_sec FLOAT NOT NULL DEFAULT 10,
+                    requested_post_sec FLOAT NOT NULL DEFAULT 15,
+                    available_pre_sec FLOAT,
+                    available_post_sec FLOAT,
+                    clip_start_at DATETIME,
+                    clip_end_at DATETIME,
+                    event_at DATETIME,
+                    duration_sec FLOAT,
+                    file_size INTEGER,
+                    codec VARCHAR(64),
+                    width INTEGER,
+                    height INTEGER,
+                    failure_reason TEXT,
+                    context_json JSON NOT NULL DEFAULT '{}',
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+                )
+                """
+            )
+        )
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_event_evidence_camera_id ON event_evidence (camera_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_event_evidence_status ON event_evidence (status)"))
+
     if "settings" in tables:
         row = conn.execute(text("SELECT key FROM settings WHERE key='metrics_minute_since'")).fetchone()
         if row is None:

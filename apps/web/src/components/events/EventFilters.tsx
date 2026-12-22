@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { EventListParams, EventResolutionDisposition } from "@/lib/types";
 import { DISPOSITIONS } from "@/lib/event-workspace";
 import { t } from "@/i18n/he";
+import { fromZonedInput, toZonedInput } from "@/lib/time";
 
 export type EventFilterModel = EventListParams & {
   sort?: "created_at" | "severity";
@@ -101,8 +102,8 @@ export function EventFilters({
           <input
             type="datetime-local"
             className={selectCls}
-            value={toLocalInput(value.created_from)}
-            onChange={(e) => patch({ created_from: fromLocalInput(e.target.value) })}
+            value={toZonedInput(value.created_from)}
+            onChange={(e) => patch({ created_from: fromZonedInput(e.target.value) })}
             data-testid="filter-from"
           />
         </label>
@@ -128,8 +129,8 @@ export function EventFilters({
             <input
               type="datetime-local"
               className={selectCls}
-              value={toLocalInput(value.created_to)}
-              onChange={(e) => patch({ created_to: fromLocalInput(e.target.value) })}
+              value={toZonedInput(value.created_to)}
+              onChange={(e) => patch({ created_to: fromZonedInput(e.target.value) })}
               data-testid="filter-to"
             />
           </label>
@@ -235,22 +236,4 @@ export function EventFilters({
       ) : null}
     </div>
   );
-}
-
-function toLocalInput(iso?: string): string {
-  if (!iso) return "";
-  try {
-    const d = new Date(iso);
-    const pad = (n: number) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  } catch {
-    return "";
-  }
-}
-
-function fromLocalInput(local: string): string | undefined {
-  if (!local) return undefined;
-  const d = new Date(local);
-  if (Number.isNaN(d.getTime())) return undefined;
-  return d.toISOString();
 }

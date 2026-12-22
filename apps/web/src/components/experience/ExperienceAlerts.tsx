@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { EventThumbnail } from "@/components/events/EventThumbnail";
 import { t } from "@/i18n/he";
 import { objectClassHe, severityHe } from "@/lib/format";
+import { formatDateTime, instantMs } from "@/lib/time";
 import { feedSeverityLabel, type FeedSeverity } from "@/lib/live-intelligence";
 import type { EventItem, Rule } from "@/lib/types";
 import { useAuth } from "@/providers/AuthProvider";
@@ -37,7 +38,7 @@ const RECENT_MS = 60 * 60 * 1000;
 const VEHICLES = new Set(["car", "truck", "bus", "motorcycle", "bicycle"]);
 
 function ageKind(iso: string): "now" | "recent" | "historical" {
-  const delta = Date.now() - Date.parse(iso);
+  const delta = Date.now() - instantMs(iso);
   if (!Number.isFinite(delta) || delta < NOW_MS) return "now";
   if (delta < RECENT_MS) return "recent";
   return "historical";
@@ -55,11 +56,11 @@ function SeverityIcon({ severity, className }: { severity: string; className?: s
 }
 
 function postClock(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const day = new Intl.DateTimeFormat("he-IL", { day: "2-digit", month: "2-digit", year: "numeric" }).format(date);
-  const time = new Intl.DateTimeFormat("he-IL", { hour: "2-digit", minute: "2-digit", hour12: false }).format(date);
-  return `${day} ${time}`;
+  try {
+    return formatDateTime(iso);
+  } catch {
+    return "";
+  }
 }
 
 function storedRuleName(event: EventItem): string {

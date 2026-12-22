@@ -620,6 +620,13 @@ class LiveCameraManager:
             self._workers[camera.id] = worker
             self._fingerprints[camera.id] = fingerprint
             worker.start()
+            try:
+                from app.domain.evidence.buffer import buffer_registry, recording_allowed
+
+                if recording_allowed(camera.id):
+                    buffer_registry().start(camera.id, conn.url)
+            except Exception:
+                logger.exception("evidence_buffer_start_failed camera=%s", camera.id)
             logger.info("live_worker_started camera=%s fps=%s", camera.id, conn.detection_fps)
             return worker
 
@@ -633,6 +640,12 @@ class LiveCameraManager:
         self._fingerprints.pop(camera_id, None)
         if worker is None:
             return False
+        try:
+            from app.domain.evidence.buffer import buffer_registry
+
+            buffer_registry().stop(camera_id)
+        except Exception:
+            logger.exception("evidence_buffer_stop_failed camera=%s", camera_id)
         ok = await asyncio.to_thread(worker.stop, 8.0)
         try:
             await self.finalize_camera(camera_id, "stopped")
@@ -750,12 +763,20 @@ class LiveCameraManager:
             for row in rows:
                 payload = dict(row.payload_json or {})
                 payload["live"] = True
-                payload["clip_unavailable_reason"] = "live_source_no_recorder"
                 det = payload.get("detection") or {}
                 try:
-                    ok = await asyncio.to_thread(_write_event_snapshot, row.id, img, det.get("bbox"), row.object_class)
+                    from app.domain.evidence.buffer import buffer_registry
+                    from app.domain.evidence.service import evidence_context
+
+                    recording = buffer_registry().get(row.camera_id) is not None
+                    if not recording:
+                        payload["clip_unavailable_reason"] = "live_source_no_recorder"
+                    context = evidence_context(row)
+                    context["bbox"] = det.get("bbox") or context.get("bbox")
+                    ok = await asyncio.to_thread(_write_event_snapshot, row.id, img, context)
                 except Exception:
                     ok = False
+                    payload["clip_unavailable_reason"] = payload.get("clip_unavailable_reason") or "live_source_no_recorder"
                 payload["frame_index"] = det.get("frame_index")
                 row.payload_json = payload
                 if ok:
@@ -768,6 +789,14 @@ class LiveCameraManager:
                 await broadcast_event_created(event_to_payload(row))
                 worker.last_event_at = time.time()
                 worker.event_latency.add((time.monotonic() - frame.mono) * 1000.0)
+                try:
+                    from app.domain.evidence.service import get_evidence_service
+
+                    service = get_evidence_service()
+                    if service is not None:
+                        await service.request_for_event(row.id)
+                except Exception:
+                    logger.exception("evidence_request_failed event=%s", row.id)
         return len(rows)
 
     def _build_spatial_diag(self, worker: LiveCameraWorker, frame, res) -> dict[str, Any]:
@@ -823,15 +852,17 @@ class LiveCameraManager:
         }
 
 
-def _write_event_snapshot(event_id: str, img: np.ndarray, bbox: list[float] | None, label: str | None) -> bool:
+def _write_event_snapshot(event_id: str, img: np.ndarray, context: dict | None) -> bool:
+    from app.domain.evidence.overlay import render_evidence_snapshot
+    from app.domain.media.paths import original_snapshot_file
+
     path = snapshot_file(event_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    out = img
-    if bbox and len(bbox) == 4:
-        out = img.copy()
-        x1, y1, x2, y2 = (int(v) for v in bbox)
-        cv2.rectangle(out, (x1, y1), (x2, y2), (0, 200, 255), 3)
-    ok, buf = cv2.imencode(".jpg", out, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+    original_ok, original_buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+    if original_ok:
+        original_snapshot_file(event_id).write_bytes(original_buf.tobytes())
+    drawn = render_evidence_snapshot(img, context or {})
+    ok, buf = cv2.imencode(".jpg", drawn, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
     if not ok:
         return False
     path.write_bytes(buf.tobytes())

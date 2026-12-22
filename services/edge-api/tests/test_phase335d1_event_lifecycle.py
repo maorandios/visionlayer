@@ -307,6 +307,7 @@ async def test_assign_pagination_filters_counts(client: AsyncClient, auth_header
     ids1 = {e["id"] for e in page["items"]}
     ids2 = {e["id"] for e in page2["items"]}
     assert ids1.isdisjoint(ids2)
+    assert ids2
 
     counts = (await client.get("/api/v1/events/counts", headers=auth_headers, params={"camera_id": "cam_d1"})).json()
     assert counts["total"] >= 3

@@ -370,6 +370,39 @@ class Event(Base):
     )
 
 
+class EventEvidence(Base):
+    """Clip lifecycle and immutable evidence snapshot for one event."""
+
+    __tablename__ = "event_evidence"
+
+    event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    camera_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending", index=True)
+    clip_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    snapshot_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    original_snapshot_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    requested_pre_sec: Mapped[float] = mapped_column(Float, nullable=False, default=10.0)
+    requested_post_sec: Mapped[float] = mapped_column(Float, nullable=False, default=15.0)
+    available_pre_sec: Mapped[float | None] = mapped_column(Float, nullable=True)
+    available_post_sec: Mapped[float | None] = mapped_column(Float, nullable=True)
+    clip_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    clip_end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    duration_sec: Mapped[float | None] = mapped_column(Float, nullable=True)
+    file_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    codec: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    width: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    height: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    context_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
 class EventActivity(Base):
     """Append-only operator/system activity log for a security event."""
 

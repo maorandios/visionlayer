@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { t } from "@/i18n/he";
 import { api } from "@/lib/api";
 import { isDevEnvironment } from "@/lib/navigation";
+import { formatDateTime } from "@/lib/time";
 import type { CameraAiTestStatus } from "@/lib/types";
 import { useAuth } from "@/providers/AuthProvider";
 import { useToast } from "@/providers/ToastProvider";
@@ -22,18 +23,7 @@ type Props = {
 
 function formatLastTest(iso: string | null | undefined): string {
   if (!iso) return "";
-  try {
-    const d = new Date(iso);
-    return d.toLocaleString("he-IL", {
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return iso;
-  }
+  return formatDateTime(iso);
 }
 
 /**

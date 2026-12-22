@@ -30,6 +30,8 @@ async def health() -> dict:
         "build_id": diag["build_id"],
         "pid": diag["pid"],
         "vector_db": vdb,
+        "display_timezone": settings.display_timezone or "Asia/Jerusalem",
+        "timestamp_contract": "utc-z",
     }
 
 

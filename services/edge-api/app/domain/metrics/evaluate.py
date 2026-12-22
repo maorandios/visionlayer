@@ -16,6 +16,7 @@ from app.adapters.models import Event, MetricCoverageInterval, MetricDwellSessio
 from app.domain.metrics.engine import VEHICLE_CLASSES, OccupancyState
 from app.domain.metrics.queries import MetricFilters, summary
 from app.domain.metrics.window_read import load_window_samples
+from app.core.timestamps import to_utc_z
 from app.domain.metrics.windows import previous_period, resolve_window
 
 LIVE_TYPES = frozenset({"camera_objects_current", "occupancy_current", "dwell_active", "dwell_active_over"})
@@ -299,7 +300,7 @@ def _series_from(samples: list[Any], engine: str) -> list[dict[str, Any]]:
     for row in samples:
         if row.metric_type != engine or row.bucket not in {"minute", "hour", "day"}:
             continue
-        key = _aware(row.bucket_start).isoformat()
+        key = to_utc_z(row.bucket_start) or _aware(row.bucket_start).isoformat()
         slot = points.setdefault(key, {"value": 0.0, "count": 0.0, "sum": 0.0, "max": 0.0, "seconds": 0.0})
         slot["value"] += float(row.value or 0)
         slot["count"] += float(row.count or 0)

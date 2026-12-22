@@ -6,6 +6,7 @@ import { EventThumbnail } from "@/components/events/EventThumbnail";
 import { t } from "@/i18n/he";
 import { feedSeverityLabel, type FeedSeverity } from "@/lib/live-intelligence";
 import { objectClassHe } from "@/lib/format";
+import { formatFeedClock } from "@/lib/time";
 import type { EventItem } from "@/lib/types";
 
 const FILTERS: { id: FeedSeverity; label: string }[] = [
@@ -16,20 +17,7 @@ const FILTERS: { id: FeedSeverity; label: string }[] = [
 ];
 
 function clock(iso: string): string {
-  try {
-    const date = new Date(iso);
-    const time = new Intl.DateTimeFormat("he-IL", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-    }).format(date);
-    if (date.toDateString() === new Date().toDateString()) return time;
-    const day = new Intl.DateTimeFormat("he-IL", { day: "2-digit", month: "2-digit" }).format(date);
-    return `${day} ${time}`;
-  } catch {
-    return iso;
-  }
+  return formatFeedClock(iso);
 }
 
 type Props = {

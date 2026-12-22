@@ -16,6 +16,7 @@ import {
   type AnalyticsWidgetPref,
 } from "@/lib/workspace-prefs";
 import { opsHref } from "@/components/operations/ops-url";
+import { formatClockTime } from "@/lib/time";
 import { useAuth } from "@/providers/AuthProvider";
 
 type Props = {
@@ -613,7 +614,7 @@ export function LiveAnalyticsPanel({
                   {widget.size === "expanded" && shown?.updatedAt ? (
                     <p className="mt-0.5 text-[11px] text-ink-faint">
                       {t("liUpdated")}{" "}
-                      {new Date(shown.updatedAt).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" })}
+                      {formatClockTime(shown.updatedAt)}
                     </p>
                   ) : null}
                   <div className="mt-1.5 flex flex-wrap gap-1">

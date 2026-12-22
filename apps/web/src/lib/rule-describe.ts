@@ -8,6 +8,7 @@
  *   פעולה: שליחת התראה
  */
 import type { LucideIcon } from "lucide-react";
+import { instantMs } from "@/lib/time";
 import {
   ArrowLeftRight,
   Bell,
@@ -417,8 +418,8 @@ export function ruleBehaviorIcon(rule: Rule): LucideIcon {
  */
 export function sortRulesOperational(rules: Rule[]): Rule[] {
   return [...rules].sort((a, b) => {
-    const ca = Date.parse(a.created_at) || 0;
-    const cb = Date.parse(b.created_at) || 0;
+    const ca = instantMs(a.created_at) || 0;
+    const cb = instantMs(b.created_at) || 0;
     if (cb !== ca) return cb - ca;
     return a.id.localeCompare(b.id);
   });

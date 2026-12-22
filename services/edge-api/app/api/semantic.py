@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.adapters.db import get_db
 from app.adapters.models import SemanticIndexState, VideoLabAsset
 from app.core.config import get_settings
+from app.core.timestamps import to_utc_z
 from app.core.deps import CurrentUser, get_current_user
 from app.core.errors import AppError, NotFoundError
 from app.domain.semantic import (
@@ -326,7 +327,7 @@ async def list_indexes(
                 "index_mode": (live.get("job") or {}).get("index_mode")
                 if live.get("job")
                 else getattr(row, "index_mode", None) if row else None,
-                "indexed_at": row.indexed_at.isoformat() if row and row.indexed_at else None,
+                "indexed_at": to_utc_z(row.indexed_at) if row and row.indexed_at else None,
                 "model_id": row.model_id if row else None,
                 "sample_interval_sec": row.sample_interval_sec if row else None,
                 "job": live.get("job"),
